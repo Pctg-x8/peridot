@@ -8,6 +8,8 @@ use peridot_math::Zero;
 use peridot_memory_manager::{BufferMapMode, MemoryManager};
 use peridot_runtime_asset_manager::RuntimeAssetManager;
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use peridot_command_object::{
@@ -471,9 +473,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             ));
         }
         if let Some(dp) = shader_ref.asset.camera_parameters_placement {
-            descriptor_writes.push(
-                descriptors[dp.set as usize].binding_at(dp.binding).write(
-                    br::DescriptorContents::UniformBuffer(vec![
+            descriptor_writes.push(descriptors[dp.set as usize].binding_at(dp.binding).write(
+                br::DescriptorContents::UniformBuffer(vec![
                         engine_uniform_buffer
                             .subslice_ref(
                                 engine_uniform_camera_offset
@@ -482,8 +483,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                             )
                             .into_descriptor_buffer_ref(),
                     ]),
-                ),
-            );
+            ));
         }
         shader_ref.write_descriptor_sets(
             &descriptors,
@@ -745,4 +745,85 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     unsafe {
         e.graphics_device().wait().expect("Failed to wait for work");
     }
+}
+
+/// Peridot Graphic Workflow(API like RenderGraph)
+pub struct GraphicWorkflowManager {
+    texture_resources: Vec<TextureResourceDescriptor>,
+    buffer_resources: Vec<BufferResourceDescriptor>,
+    blocks: Vec<Box<dyn GraphicWorkflowBlock>>,
+}
+impl GraphicWorkflowManager {
+    pub fn new() -> Self {
+        Self {
+            texture_resources: Vec::new(),
+            buffer_resources: Vec::new(),
+            blocks: Vec::new(),
+        }
+    }
+
+    pub fn add_block<B: GraphicWorkflowBlock + 'static>(
+        &mut self,
+        mut b: Box<B>,
+    ) -> GraphicWorkflowBlockHandle {
+        let h = GraphicWorkflowBlockHandle(Box::as_mut_ptr(&mut b).cast());
+        self.blocks.push(b);
+
+        h
+    }
+
+    pub fn create_texture(&mut self, desc: TextureResourceDescriptor) -> TextureResourceHandle {
+        self.texture_resources.push(desc);
+        TextureResourceHandle(unsafe { NonZeroUsize::new_unchecked(self.texture_resources.len()) })
+    }
+
+    pub fn create_buffer(&mut self, desc: BufferResourceDescriptor) -> BufferResourceHandle {
+        self.buffer_resources.push(desc);
+        BufferResourceHandle(unsafe { NonZeroUsize::new_unchecked(self.buffer_resources.len()) })
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureResourceHandle(NonZeroUsize);
+
+pub struct TextureResourceDescriptor {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub format: peridot::PixelFormat,
+}
+
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BufferResourceHandle(NonZeroUsize);
+
+pub struct BufferResourceDescriptor {
+    pub byte_length: u64,
+}
+
+pub enum TextureResourceUsageFlags {
+    Read,
+    Write,
+    ReadWrite,
+    Sampled,
+}
+
+pub enum BufferResourceUsageFlags {
+    Read,
+    Write,
+    ReadWrite,
+}
+
+pub struct GraphicWorkflowIODescriptor {
+    pub texture_usages: HashMap<TextureResourceHandle, TextureResourceUsageFlags>,
+    pub buffer_usages: HashMap<BufferResourceHandle, BufferResourceUsageFlags>,
+}
+
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GraphicWorkflowBlockHandle(*mut core::ffi::c_void);
+
+pub trait GraphicWorkflowBlock {
+    fn build(&mut self) -> GraphicWorkflowIODescriptor;
 }
