@@ -1,19 +1,22 @@
-use bedrock::{self as br, CommandBufferMut, DescriptorPoolMut, RenderPass, VkHandle};
+use bedrock::{
+    self as br, CommandBufferMut, DescriptorPoolMut, DeviceMemoryMut, MemoryBound, RenderPass,
+    VkHandle,
+};
 use br::Device;
 use parking_lot::RwLock;
 use peridot::audio::PreloadedPlayableWav;
 use peridot::math::{Camera, Matrix4, One, ProjectionMethod, Quaternion, Vector3};
-use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates};
-use peridot_math::Zero;
-use peridot_memory_manager::{BufferMapMode, MemoryManager};
+use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates, align2};
+use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
+use peridot_memory_manager::MemoryManager;
 use peridot_runtime_asset_manager::RuntimeAssetManager;
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use peridot_command_object::{
-    BeginRenderPass, BindGraphicsPipeline, BufferUsage, DescriptorSets, EndRenderPass,
+    BeginRenderPass, BindGraphicsDescriptorSets, BindGraphicsPipeline, BufferUsage, EndRenderPass,
     GraphicsCommand, GraphicsCommandCombiner, PipelineBarrier, RangedBuffer, StandardMesh,
 };
 
@@ -54,6 +57,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     let mut memory_manager = MemoryManager::new(e.graphics());
     let mut runtime_asset_manager = RuntimeAssetManager::new();
+    let mut object_data_storage = ObjectDataStorage::new(e.graphics());
+    let mut staging_scratch_buffer = StagingScratchBuffer::new(e.graphics());
 
     let plane_mesh = peridot::Primitive::uv_plane_centric_xy(1.0, 0.0);
     let mut cam = Camera {
@@ -69,11 +74,11 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     };
     cam.look_at(Vector3::ZERO, None);
 
+    let plane_object = object_data_storage.create_entity();
+
     let mut prealloc = peridot::BufferPrealloc::new(e.graphics());
     let engine_uniform_camera_offset =
         prealloc.add(peridot::BufferContent::uniform::<CameraParameters>());
-    let engine_uniform_object_offset =
-        prealloc.add(peridot::BufferContent::uniform::<ObjectParameters>());
     let [vertex_buffer, engine_uniform_buffer] = memory_manager
         .allocate_device_local_buffer_array(
             e.graphics(),
@@ -126,12 +131,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 .write(CameraParameters {
                     view_projection_matrix: cam.view_projection_matrix(screen_aspect),
                 });
-            p.ptr()
-                .byte_add(engine_uniform_object_offset as _)
-                .cast()
-                .write(ObjectParameters {
-                    transform_matrix: Matrix4::ONE,
-                });
         })
         .expect("Failed to write initial data");
 
@@ -177,34 +176,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     let mut update_cb =
         CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
-    {
-        // TODO: 本来は必要におうじてコピー範囲を限定したほうがいい(とくにモバイル)
-        let engine_uniform_buffer_ref = engine_uniform_buffer.make_ref();
-        let engine_uniform_buffer_stg_ref = engine_uniform_buffer_stg.make_ref();
-
-        let [uniform_in_barrier, uniform_out_barrier] = engine_uniform_buffer_ref
-            .clone()
-            .usage_barrier3_switching(BufferUsage::VERTEX_UNIFORM, BufferUsage::TRANSFER_DST);
-        let [staging_uniform_in_barrier, staging_uniform_out_barrier] =
-            engine_uniform_buffer_stg_ref
-                .clone()
-                .usage_barrier3_switching(BufferUsage::HOST_RW, BufferUsage::TRANSFER_SRC);
-
-        let in_barriers = [uniform_in_barrier, staging_uniform_in_barrier];
-        let out_barriers = [uniform_out_barrier, staging_uniform_out_barrier];
-        let copy_uniform =
-            engine_uniform_buffer_ref.byref_mirror_from(&engine_uniform_buffer_stg_ref);
-
-        copy_uniform
-            .between(in_barriers, out_barriers)
-            .execute_and_finish(
-                update_cb
-                    .synchronized_nth(0)
-                    .begin(&br::CommandBufferBeginInfo::new())
-                    .expect("Failed to begin recording update command"),
-            )
-            .expect("Failed to record update commands");
-    }
 
     let back_buffer_attachment = e
         .back_buffer_attachment_desc()
@@ -374,6 +345,13 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         .map(|x| x.uniform_buffer)
                         .sum::<u32>(),
                 ),
+                br::DescriptorType::UniformBufferDynamic.make_size(
+                    shader_ref
+                        .descriptor_pool_size_per_set
+                        .iter()
+                        .map(|x| x.uniform_buffer_dynamic)
+                        .sum::<u32>(),
+                ),
             ],
         ),
     )
@@ -461,15 +439,12 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         let mut descriptor_writes = Vec::with_capacity(3);
         if let Some(dp) = shader_ref.asset.object_parameters_placement {
             descriptor_writes.push(descriptors[dp.set as usize].binding_at(dp.binding).write(
-                br::DescriptorContents::UniformBuffer(vec![
-                        engine_uniform_buffer
-                            .subslice_ref(
-                                engine_uniform_object_offset
-                                    ..engine_uniform_object_offset
-                                        + size_of::<ObjectParameters>() as u64,
-                            )
-                            .into_descriptor_buffer_ref(),
-                    ]),
+                br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
+                    br::VkHandleRef::from_raw_ref(
+                        &object_data_storage.object_uniform_buffer[0].buffer,
+                    ),
+                    0..ObjectUniformBufferPage::BYTE_LENGTH_PER_PAGE as _,
+                )]),
             ));
         }
         if let Some(dp) = shader_ref.asset.camera_parameters_placement {
@@ -522,10 +497,14 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         vertex_count: 4,
     };
 
-    let descriptor_sets = DescriptorSets(descriptors.clone());
     let render_image_plane = plane_mesh
         .draw(1)
-        .after_of(descriptor_sets.into_bind_graphics(&pl));
+        .after_of(BindGraphicsDescriptorSets::with_offset(
+            &pl,
+            0,
+            descriptors.clone(),
+            &[0u32],
+        ));
     let color_renders = BindGraphicsPipeline(&gp).then(render_image_plane);
 
     let mut render_cb = CommandBundle::new(
@@ -569,7 +548,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     bgm.write().play();
     e.start_frame_drain();
 
-    let mut rot = 0.0f32;
     loop {
         match e.next_event().await {
             peridot::Event::Shutdown => break,
@@ -651,25 +629,73 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     }
                 };
 
-                let dtsec = fd.delta_time.as_secs() as f32
-                    + fd.delta_time.subsec_micros() as f32 / 1000_0000.0;
-                rot += dtsec * 15.0;
-                let rot = rot;
-                engine_uniform_buffer_stg
-                    .0
-                    .guard_map(BufferMapMode::Write, |ptr| unsafe {
-                        ptr.get_mut_at::<ObjectParameters>(engine_uniform_object_offset as _)
-                            .transform_matrix = Quaternion::new(rot, Vector3::up()).into();
-                    })
-                    .expect("Update DynamicStgBuffer");
+                let dtsec = fd.delta_time.as_secs_f32();
+                object_data_storage.modify_transform(plane_object).rotation *=
+                    Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
 
-                let update_cb = update_cb.nth_ref(0);
-                let render_cb = render_cb.nth_ref(fd.backbuffer_index as _);
-                let mut update_batch = peridot::SubmissionBatchBuilder::new();
-                update_batch.add_command_buffers([update_cb.as_transparent_ref()]);
+                // sync transform
+                let object_uniform_copies =
+                    object_data_storage.sync_graphic_device_data(&mut staging_scratch_buffer);
+
+                let should_update = !object_uniform_copies.is_empty();
+                if should_update {
+                    unsafe {
+                        update_cb.reset().expect("update_cb.reset");
+                    }
+                    let mut update_cb = update_cb.synchronized_nth(0);
+                    let mut rec = update_cb
+                        .begin(&br::CommandBufferBeginInfo::new())
+                        .expect("update_cb.begin");
+
+                    if !object_uniform_copies.is_empty() {
+                        rec = rec
+                            .copy_buffer(
+                                br::VkHandleRef::from_raw_ref(
+                                    &staging_scratch_buffer.pages[0].buffer,
+                                ),
+                                br::VkHandleRef::from_raw_ref(
+                                    &object_data_storage.object_uniform_buffer[0].buffer,
+                                ),
+                                &object_uniform_copies
+                                    .into_iter()
+                                    .map(|(r#do, so, size)| {
+                                        br::BufferCopy(br::vk::VkBufferCopy {
+                                            srcOffset: so as _,
+                                            dstOffset: r#do as _,
+                                            size: size as _,
+                                        })
+                                    })
+                                    .collect::<Vec<_>>(),
+                            )
+                            .pipeline_barrier(
+                                br::PipelineStageFlags::TRANSFER,
+                                br::PipelineStageFlags::VERTEX_SHADER
+                                    | br::PipelineStageFlags::FRAGMENT_SHADER,
+                                0,
+                                &[br::MemoryBarrier::new(
+                                    br::AccessFlags::TRANSFER.write,
+                                    br::AccessFlags::UNIFORM_READ,
+                                )],
+                                &[],
+                                &[],
+                            );
+                    }
+
+                    rec.end().expect("update_cb.end");
+                }
+                staging_scratch_buffer.clear();
+
+                let update_batch = if should_update {
+                    let mut batch = peridot::SubmissionBatchBuilder::new();
+                    batch.add_command_buffers([update_cb.nth_transparent_ref(0)]);
+                    Some(batch)
+                } else {
+                    None
+                };
                 let mut render_batch = peridot::SubmissionBatchBuilder::new();
-                render_batch.add_command_buffers([render_cb.as_transparent_ref()]);
-                e.do_render(fd.backbuffer_index, Some(update_batch), render_batch)
+                render_batch
+                    .add_command_buffers([render_cb.nth_transparent_ref(fd.backbuffer_index as _)]);
+                e.do_render(fd.backbuffer_index, update_batch, render_batch)
                     .expect("Failed to present");
             }
             peridot::Event::Resize(new_size) => {
@@ -744,6 +770,348 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     unsafe {
         e.graphics_device().wait().expect("Failed to wait for work");
+        staging_scratch_buffer.drop(e.graphics());
+        object_data_storage.drop(e.graphics());
+    }
+}
+
+pub struct EntityData {
+    pub graphic_device_uniform_offset: Option<usize>,
+    pub transform: TransformHandle,
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct EntityHandle(NonZeroUsize);
+
+pub struct TransformData {
+    bound_entity: EntityHandle,
+    parent: Option<TransformHandle>,
+    pub position: Vector3F32,
+    pub rotation: QuaternionF32,
+    pub scale: Vector3F32,
+}
+impl TransformData {
+    pub fn build_matrix(&self) -> Matrix4F32 {
+        Matrix4::trs(self.position, self.rotation, self.scale)
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TransformHandle(NonZeroUsize);
+
+pub struct ObjectUniformBufferPage {
+    pub buffer: br::vk::VkBuffer,
+    pub mem: br::vk::VkDeviceMemory,
+    pub top_free_slot: usize,
+}
+impl ObjectUniformBufferPage {
+    const ELEMENT_COUNT_IN_PAGE: usize = 1024;
+    pub const BYTE_LENGTH_PER_PAGE: usize =
+        Self::ELEMENT_COUNT_IN_PAGE * size_of::<ObjectParameters>();
+
+    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
+        unsafe {
+            br::vkfn_wrapper::destroy_buffer(
+                gfx.device().as_transparent_ref(),
+                br::VkHandleRefMut::dangling(self.buffer),
+                None,
+            );
+            br::vkfn_wrapper::free_memory(
+                gfx.device().as_transparent_ref(),
+                br::VkHandleRefMut::dangling(self.mem),
+                None,
+            );
+        }
+    }
+
+    pub fn new(gfx: &peridot::Graphics) -> Self {
+        let mut buffer = br::BufferObject::new(
+            gfx.device(),
+            &br::BufferCreateInfo::new(
+                Self::BYTE_LENGTH_PER_PAGE as _,
+                br::BufferUsage::UNIFORM_BUFFER | br::BufferUsage::TRANSFER_DEST,
+            ),
+        )
+        .expect("buffer.create");
+        let memreq = buffer.requirements();
+        let memindex = gfx
+            .adapter_memory_properties()
+            .types()
+            .iter()
+            .enumerate()
+            .find(|(n, p)| {
+                p.property_flags()
+                    .has_all(br::MemoryPropertyFlags::DEVICE_LOCAL)
+                    && (memreq.memoryTypeBits & (1 << n) as u32) != 0
+            })
+            .expect("memindex.none")
+            .0;
+        let mem = br::DeviceMemoryObject::new(
+            gfx.device(),
+            &br::MemoryAllocateInfo::new(memreq.size, memindex as _)
+                .with_next(&br::MemoryDedicatedAllocateInfo::for_buffer(&buffer)),
+        )
+        .expect("mem.alloc");
+        br::bind_memory(&mut buffer, &mem, 0).expect("buffer.bind");
+
+        Self {
+            buffer: buffer.unmanage().0,
+            mem: mem.unmanage().0,
+            top_free_slot: 0,
+        }
+    }
+
+    pub fn allocate(&mut self) -> usize {
+        if self.top_free_slot >= Self::ELEMENT_COUNT_IN_PAGE {
+            todo!("expand pool");
+        }
+
+        self.top_free_slot += 1;
+        (self.top_free_slot - 1) * size_of::<ObjectParameters>()
+    }
+}
+
+pub struct ObjectDataStorage {
+    pub entities: Vec<EntityData>,
+    pub transforms: Vec<TransformData>,
+    pub dirty_transform_handles: HashSet<TransformHandle>,
+    pub object_uniform_buffer: Vec<ObjectUniformBufferPage>,
+}
+impl ObjectDataStorage {
+    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
+        for x in self.object_uniform_buffer {
+            unsafe {
+                x.drop(gfx);
+            }
+        }
+    }
+
+    pub fn new(gfx: &peridot::Graphics) -> Self {
+        let mut object_uniform_buffer = Vec::new();
+        object_uniform_buffer.push(ObjectUniformBufferPage::new(gfx));
+
+        Self {
+            entities: Vec::with_capacity(1024),
+            transforms: Vec::with_capacity(1024),
+            dirty_transform_handles: HashSet::new(),
+            object_uniform_buffer,
+        }
+    }
+
+    pub fn create_entity(&mut self) -> EntityHandle {
+        let entity_handle =
+            EntityHandle(unsafe { NonZeroUsize::new_unchecked(self.entities.len() + 1) });
+        let transform_handle =
+            TransformHandle(unsafe { NonZeroUsize::new_unchecked(self.transforms.len() + 1) });
+        self.transforms.push(TransformData {
+            bound_entity: entity_handle,
+            parent: None,
+            position: Vector3::ZERO,
+            rotation: Quaternion::ONE,
+            scale: Vector3::ONE,
+        });
+        self.entities.push(EntityData {
+            graphic_device_uniform_offset: None,
+            transform: transform_handle,
+        });
+
+        // should update for newly-created objects
+        self.dirty_transform_handles.insert(transform_handle);
+
+        entity_handle
+    }
+
+    pub fn get_transform(&self, entity: EntityHandle) -> &TransformData {
+        &self.transforms[self.entities[entity.0.get() - 1].transform.0.get() - 1]
+    }
+
+    pub fn modify_transform(&mut self, entity: EntityHandle) -> &mut TransformData {
+        let t = self.entities[entity.0.get() - 1].transform;
+
+        self.dirty_transform_handles.insert(t);
+        &mut self.transforms[t.0.get() - 1]
+    }
+
+    pub fn sync_graphic_device_data(
+        &mut self,
+        staging_scratch_buffer: &mut StagingScratchBuffer,
+    ) -> Vec<(usize, usize, usize)> {
+        let mut uniform_copies = Vec::new();
+
+        // TODO: 親子関係を洗い出して、親から処理する必要がある
+        for t in self.dirty_transform_handles.drain() {
+            let transform = &self.transforms[t.0.get() - 1];
+
+            // TODO: 本来はRendererを持つかでUniformBufferを割り当てるか分岐する
+            let uniform_offset = *self.entities[transform.bound_entity.0.get() - 1]
+                .graphic_device_uniform_offset
+                .get_or_insert_with(|| self.object_uniform_buffer[0].allocate());
+            let staging_offset = staging_scratch_buffer.push_data(ObjectParameters {
+                transform_matrix: transform.build_matrix(),
+            });
+            uniform_copies.push((
+                uniform_offset,
+                staging_offset,
+                size_of::<ObjectParameters>(),
+            ));
+        }
+
+        uniform_copies
+    }
+}
+
+pub struct StagingScratchBufferPage {
+    buffer: br::vk::VkBuffer,
+    mem: br::vk::VkDeviceMemory,
+    is_coherent_memory: bool,
+    mapped_ptr: *mut core::ffi::c_void,
+    top: usize,
+}
+impl StagingScratchBufferPage {
+    const BYTE_LENGTH_PER_PAGE: usize = 4 * 1024 * 1024;
+
+    unsafe fn drop(self, gfx: &peridot::Graphics) {
+        unsafe {
+            br::vkfn_wrapper::destroy_buffer(
+                gfx.device().as_transparent_ref(),
+                br::VkHandleRefMut::dangling(self.buffer),
+                None,
+            );
+            br::vkfn_wrapper::free_memory(
+                gfx.device().as_transparent_ref(),
+                br::VkHandleRefMut::dangling(self.mem),
+                None,
+            );
+        }
+    }
+
+    fn new(gfx: &peridot::Graphics) -> Self {
+        let mut buffer = br::BufferObject::new(
+            gfx.device(),
+            &br::BufferCreateInfo::new(
+                Self::BYTE_LENGTH_PER_PAGE as _,
+                br::BufferUsage::TRANSFER_SRC,
+            ),
+        )
+        .expect("buffer.create");
+        let memreq = buffer.requirements();
+        let mut memcandidates = gfx
+            .adapter_memory_properties()
+            .types()
+            .iter()
+            .enumerate()
+            .filter(|(n, p)| {
+                p.property_flags()
+                    .has_all(br::MemoryPropertyFlags::HOST_VISIBLE)
+                    && (memreq.memoryTypeBits & (1 << n) as u32) != 0
+            })
+            .collect::<Vec<_>>();
+        // order by size ascending, then coherent is prefer choice(bring to top)
+        memcandidates.sort_by(|a, b| {
+            gfx.adapter_memory_properties().heaps()[b.1.heap_index() as usize]
+                .size()
+                .cmp(&gfx.adapter_memory_properties().heaps()[a.1.heap_index() as usize].size())
+                .then_with(|| {
+                    match (
+                        a.1.property_flags()
+                            .has_all(br::MemoryPropertyFlags::HOST_COHERENT),
+                        b.1.property_flags()
+                            .has_all(br::MemoryPropertyFlags::HOST_COHERENT),
+                    ) {
+                        (true, false) => core::cmp::Ordering::Greater,
+                        (false, true) => core::cmp::Ordering::Less,
+                        _ => core::cmp::Ordering::Equal,
+                    }
+                })
+        });
+        let memindex = memcandidates.first().expect("memindex.none").0;
+        let is_coherent_memory = memcandidates
+            .first()
+            .expect("memindex.none")
+            .1
+            .property_flags()
+            .has_all(br::MemoryPropertyFlags::HOST_COHERENT);
+        let mut mem = br::DeviceMemoryObject::new(
+            gfx.device(),
+            &br::MemoryAllocateInfo::new(memreq.size, memindex as _)
+                .with_next(&br::MemoryDedicatedAllocateInfo::for_buffer(&buffer)),
+        )
+        .expect("mem.alloc");
+        br::bind_memory(&mut buffer, &mem, 0).expect("buffer.bind");
+
+        let mapped_ptr = unsafe {
+            mem.map_raw(0..Self::BYTE_LENGTH_PER_PAGE as _)
+                .expect("mem.map")
+        };
+
+        Self {
+            buffer: buffer.unmanage().0,
+            mem: mem.unmanage().0,
+            is_coherent_memory,
+            mapped_ptr,
+            top: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.top = 0;
+    }
+
+    pub fn try_reserve(&mut self, size: usize, align: usize) -> Option<usize> {
+        let placed = align2!(self.top, align);
+        let Some(new_top) = placed.checked_add(size) else {
+            // overflow
+            return None;
+        };
+        if new_top >= Self::BYTE_LENGTH_PER_PAGE {
+            return None;
+        }
+
+        self.top = new_top;
+        Some(placed)
+    }
+}
+
+pub struct StagingScratchBuffer {
+    pages: Vec<StagingScratchBufferPage>,
+}
+impl StagingScratchBuffer {
+    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
+        for x in self.pages {
+            unsafe {
+                x.drop(gfx);
+            }
+        }
+    }
+
+    pub fn new(gfx: &peridot::Graphics) -> Self {
+        let mut pages = Vec::new();
+        pages.push(StagingScratchBufferPage::new(gfx));
+
+        Self { pages }
+    }
+
+    pub fn clear(&mut self) {
+        for p in self.pages.iter_mut() {
+            p.clear();
+        }
+    }
+
+    pub fn push_data<T>(&mut self, value: T) -> usize {
+        for p in self.pages.iter_mut() {
+            let Some(placed) = p.try_reserve(size_of_val(&value), align_of_val(&value)) else {
+                continue;
+            };
+
+            unsafe {
+                p.mapped_ptr.byte_add(placed).cast::<T>().write(value);
+            }
+            return placed;
+        }
+
+        todo!("expand scratch buffer")
     }
 }
 

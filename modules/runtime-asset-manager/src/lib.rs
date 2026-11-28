@@ -527,12 +527,10 @@ impl AssetResourceType for peridot_mesh::AssetCore {
                     br::PipelineStageFlags::TRANSFER,
                     br::PipelineStageFlags::VERTEX_INPUT,
                     0,
-                    &[br::vk::VkMemoryBarrier {
-                        sType: br::vk::VkMemoryBarrier::TYPE,
-                        pNext: core::ptr::null(),
-                        srcAccessMask: br::AccessFlags::TRANSFER.write,
-                        dstAccessMask: br::AccessFlags::VERTEX_ATTRIBUTE_READ,
-                    }],
+                    &[br::MemoryBarrier::new(
+                        br::AccessFlags::TRANSFER.write,
+                        br::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                    )],
                     &[],
                     &[],
                 )
@@ -701,6 +699,7 @@ impl RuntimeShader {
 pub struct RuntimeShaderDescriptorPoolSize {
     pub combined_image_sampler: u32,
     pub uniform_buffer: u32,
+    pub uniform_buffer_dynamic: u32,
 }
 
 impl AssetResourceType for peridot_shader::asset::AssetCore {
@@ -796,14 +795,15 @@ impl AssetResourceType for peridot_shader::asset::AssetCore {
             let mut pool_size = RuntimeShaderDescriptorPoolSize {
                 combined_image_sampler: 0,
                 uniform_buffer: 0,
+                uniform_buffer_dynamic: 0,
             };
 
             let mut bindings = Vec::new();
             if let Some(pd) = asset.object_parameters_placement
                 && set == pd.set
             {
-                bindings.push(br::DescriptorType::UniformBuffer.make_binding(pd.binding, 1));
-                pool_size.uniform_buffer += 1;
+                bindings.push(br::DescriptorType::UniformBufferDynamic.make_binding(pd.binding, 1));
+                pool_size.uniform_buffer_dynamic += 1;
             }
             if let Some(pd) = asset.camera_parameters_placement
                 && set == pd.set

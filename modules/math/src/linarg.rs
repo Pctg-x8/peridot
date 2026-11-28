@@ -1024,6 +1024,20 @@ where
         Quaternion(x0, y0, z0, w0)
     }
 }
+impl<T> MulAssign for Quaternion<T>
+where
+    T: Mul<T, Output = T> + Add<T, Output = T> + Sub<T, Output = T> + Copy,
+{
+    fn mul_assign(&mut self, rhs: Self) {
+        let Quaternion(x1, y1, z1, w1) = *self;
+        let Quaternion(x2, y2, z2, w2) = rhs;
+
+        self.0 = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2;
+        self.1 = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2;
+        self.2 = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2;
+        self.3 = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2;
+    }
+}
 
 // q * neg q = id
 impl<T: Neg<Output = T>> Neg for Quaternion<T> {
