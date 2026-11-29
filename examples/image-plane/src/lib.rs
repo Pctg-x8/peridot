@@ -60,7 +60,11 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut object_data_storage = ObjectDataStorage::new(e.graphics());
     let mut staging_scratch_buffer = StagingScratchBuffer::new(e.graphics());
 
-    let plane_mesh = peridot::Primitive::uv_plane_centric_xy(1.0, 0.0);
+    let plane_mesh = runtime_asset_manager.create(
+        peridot::Primitive::uv_plane_centric_xy(1.0, 0.0),
+        e,
+        &mut memory_manager,
+    );
     let mut cam = Camera {
         projection: Some(ProjectionMethod::Physical {
             focal_length: 30.0,
@@ -79,49 +83,27 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut prealloc = peridot::BufferPrealloc::new(e.graphics());
     let engine_uniform_camera_offset =
         prealloc.add(peridot::BufferContent::uniform::<CameraParameters>());
-    let [vertex_buffer, engine_uniform_buffer] = memory_manager
+    let [engine_uniform_buffer] = memory_manager
         .allocate_device_local_buffer_array(
             e.graphics(),
-            [
-                br::BufferCreateInfo::new(
-                    plane_mesh.byte_length() as _,
-                    br::BufferUsage::VERTEX_BUFFER.transfer_dest(),
-                ),
-                prealloc
-                    .build_desc()
-                    .with_usage(br::BufferUsage::TRANSFER_DEST),
-            ],
+            [prealloc
+                .build_desc()
+                .with_usage(br::BufferUsage::TRANSFER_DEST)],
         )
         .expect("Failed to allocate buffers");
-    let vertex_buffer = RangedBuffer::from(vertex_buffer);
     let engine_uniform_buffer = RangedBuffer::from(engine_uniform_buffer);
-    #[cfg(feature = "debug")]
-    e.graphics_device()
-        .set_object_name(&vertex_buffer.0, c"Vertex Buffer")
-        .expect("Failed to set object name");
     #[cfg(feature = "debug")]
     e.graphics_device()
         .set_object_name(&engine_uniform_buffer.0, c"Engine Uniform Buffer")
         .expect("Failed to set object name");
 
-    let [vertex_buffer_stg, engine_uniform_buffer_stg] = memory_manager
+    let [engine_uniform_buffer_stg] = memory_manager
         .allocate_upload_buffer_array(
             e.graphics(),
-            [
-                br::BufferCreateInfo::new(
-                    vertex_buffer.byte_length() as _,
-                    br::BufferUsage::TRANSFER_SRC,
-                ),
-                prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
-            ],
+            [prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC)],
         )
         .expect("Failed to allocate upload buffer");
-    let mut vertex_buffer_stg = RangedBuffer::from(vertex_buffer_stg);
     let mut engine_uniform_buffer_stg = RangedBuffer::from(engine_uniform_buffer_stg);
-    vertex_buffer_stg
-        .0
-        .clone_content_from_slice(&plane_mesh.vertices)
-        .expect("Failed to set upload content");
     engine_uniform_buffer_stg
         .0
         .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| unsafe {
@@ -146,29 +128,19 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     engine_uniform_buffer
                         .make_ref()
                         .usage_barrier(BufferUsage::UNUSED, BufferUsage::TRANSFER_DST),
-                    vertex_buffer_stg
-                        .make_ref()
-                        .usage_barrier(BufferUsage::HOST_RW, BufferUsage::TRANSFER_SRC),
-                    vertex_buffer
-                        .make_ref()
-                        .usage_barrier(BufferUsage::UNUSED, BufferUsage::TRANSFER_DST),
                 ])
                 .by_region();
             let out_barriers = PipelineBarrier::new()
                 .with_barriers([
-                    vertex_buffer
-                        .make_ref()
-                        .usage_barrier(BufferUsage::TRANSFER_DST, BufferUsage::VERTEX_BUFFER),
                     engine_uniform_buffer
                         .make_ref()
                         .usage_barrier(BufferUsage::TRANSFER_DST, BufferUsage::VERTEX_UNIFORM),
                     mut_uniform_out_barrier,
                 ])
                 .by_region();
-            let init_vertex = vertex_buffer.byref_mirror_from(&vertex_buffer_stg);
             let init_engine_uniform =
                 engine_uniform_buffer.byref_mirror_from(&engine_uniform_buffer_stg);
-            let copies = (init_vertex, init_engine_uniform);
+            let copies = init_engine_uniform;
 
             copies.between(in_barriers, out_barriers).execute(r)
         })
@@ -263,6 +235,13 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     )
     .expect("Create PipelineLayout");
 
+    let plane_mesh_ref = runtime_asset_manager
+        .get_typed(&plane_mesh)
+        .expect("invalid ref");
+    let pipeline_vertex_input_state = plane_mesh_ref.vk_pipeline_vertex_input_state(shader_ref);
+    let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
+    let pipeline_input_assembly_state = plane_mesh_ref.vk_pipeline_input_assembly_state();
+
     let sc = [br::Extent2D::from(screen_size).into_rect(br::Offset2D::ZERO)];
     let vp = [sc[0].make_viewport(0.0..1.0)];
     // depending shader and render-target form
@@ -278,40 +257,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 &pl,
                 renderpass.subpass(0),
                 &shader_ref.pipeline_shader_stages().collect::<Vec<_>>(),
-                &br::PipelineVertexInputStateCreateInfo::new(
-                    &[br::VertexInputBindingDescription::per_vertex_typed::<
-                        peridot::VertexUV,
-                    >(0)],
-                    &[
-                        br::VertexInputAttributeDescription(
-                            br::vk::VkVertexInputAttributeDescription {
-                                binding: 0,
-                                location: shader_ref
-                                    .vertex_input_semantic_to_location(
-                                        &peridot::VertexInputSemantic::Position(0),
-                                    )
-                                    .expect("no position input"),
-                                format: br::vk::VK_FORMAT_R32G32B32A32_SFLOAT,
-                                offset: core::mem::offset_of!(peridot::VertexUV, pos) as _,
-                            },
-                        ),
-                        br::VertexInputAttributeDescription(
-                            br::vk::VkVertexInputAttributeDescription {
-                                binding: 0,
-                                location: shader_ref
-                                    .vertex_input_semantic_to_location(
-                                        &peridot::VertexInputSemantic::Texcoord(0),
-                                    )
-                                    .expect("no texcoord input"),
-                                format: br::vk::VK_FORMAT_R32G32B32A32_SFLOAT,
-                                offset: core::mem::offset_of!(peridot::VertexUV, uv) as _,
-                            },
-                        ),
-                    ],
-                ),
-                &br::PipelineInputAssemblyStateCreateInfo::new(
-                    br::PrimitiveTopology::TriangleStrip,
-                ),
+                &pipeline_vertex_input_state,
+                &pipeline_input_assembly_state,
                 &br::PipelineViewportStateCreateInfo::new_array(&vp, &sc),
                 &mat_ref.vk_pipeline_rasterization_state(),
                 &pipeline_color_blend_state,
@@ -493,8 +440,18 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     }
 
     let plane_mesh = StandardMesh {
-        vertex_buffers: vec![vertex_buffer],
-        vertex_count: 4,
+        vertex_buffers: plane_mesh_ref
+            .vertex_streams
+            .iter()
+            .map(|s| {
+                RangedBuffer::from_offset_length(
+                    &plane_mesh_ref.gfx_resource,
+                    s.buffer_offset as _,
+                    (s.buffer_stride * plane_mesh_ref.vertex_count) as _,
+                )
+            })
+            .collect(),
+        vertex_count: plane_mesh_ref.vertex_count,
     };
 
     let render_image_plane = plane_mesh

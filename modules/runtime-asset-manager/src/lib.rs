@@ -59,6 +59,19 @@ impl RuntimeAssetManager {
         )))
     }
 
+    pub fn create<Source: RuntimeResourceSource>(
+        &mut self,
+        source: Source,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> TypedAssetResourceHandle<Source::Resource> {
+        let res = source.build_resource(engine, mm);
+        self.asset_resources.push(res.into_packed());
+        let handle = AssetResourceHandle::from_array_index(self.asset_resources.len() - 1);
+
+        TypedAssetResourceHandle(handle, core::marker::PhantomData)
+    }
+
     #[inline(always)]
     pub fn get(&self, handle: &AssetResourceHandle) -> Option<&AssetResource> {
         self.asset_resources.get(handle.to_array_index())
@@ -127,6 +140,17 @@ pub enum AssetResource {
 
 pub trait RuntimeResource {
     fn extract_ref(packed: &AssetResource) -> Option<&Self>;
+    fn into_packed(self) -> AssetResource;
+}
+
+pub trait RuntimeResourceSource {
+    type Resource: RuntimeResource;
+
+    fn build_resource(
+        self,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> Self::Resource;
 }
 
 pub struct RuntimeSprite {
@@ -140,6 +164,11 @@ impl RuntimeResource for RuntimeSprite {
             AssetResource::Sprite(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Sprite(self)
     }
 }
 impl RuntimeSprite {
@@ -161,6 +190,11 @@ impl RuntimeResource for RuntimeSpriteAtlas {
             _ => None,
         }
     }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::SpriteAtlas(self)
+    }
 }
 
 pub struct RuntimeTexture2D {
@@ -175,6 +209,11 @@ impl RuntimeResource for RuntimeTexture2D {
             AssetResource::Texture2D(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Texture2D(self)
     }
 }
 
@@ -368,6 +407,31 @@ impl AssetResourceType for peridot_sprite_atlas::SpriteAtlasAsset {
     }
 }
 
+pub trait ShaderSemanticVertexLocationProvider {
+    fn vertex_ipnut_location_for_semantic(&self, sem: &peridot::VertexInputSemantic)
+    -> Option<u32>;
+}
+impl ShaderSemanticVertexLocationProvider for RuntimeShader {
+    #[inline(always)]
+    fn vertex_ipnut_location_for_semantic(
+        &self,
+        sem: &peridot::VertexInputSemantic,
+    ) -> Option<u32> {
+        self.vertex_input_semantic_to_location(sem)
+    }
+}
+
+pub struct RuntimeMeshVkPipelineVertexInputState {
+    pub bindings: Vec<br::VertexInputBindingDescription>,
+    pub attributes: Vec<br::VertexInputAttributeDescription>,
+}
+impl RuntimeMeshVkPipelineVertexInputState {
+    #[inline(always)]
+    pub fn build_state<'a>(&'a self) -> br::PipelineVertexInputStateCreateInfo<'a> {
+        br::PipelineVertexInputStateCreateInfo::new(&self.bindings, &self.attributes)
+    }
+}
+
 pub struct RuntimeMeshVertexStream {
     pub buffer_offset: u64,
     pub buffer_stride: u32,
@@ -393,10 +457,255 @@ impl RuntimeResource for RuntimeMesh {
             _ => None,
         }
     }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Mesh(self)
+    }
 }
 impl RuntimeMesh {
+    pub fn vk_pipeline_vertex_input_state(
+        &self,
+        shader: &(impl ShaderSemanticVertexLocationProvider + ?Sized),
+    ) -> RuntimeMeshVkPipelineVertexInputState {
+        let mut bindings = Vec::with_capacity(self.vertex_streams.len());
+        let mut attributes = Vec::new();
+        for (binding, s) in self.vertex_streams.iter().enumerate() {
+            bindings.push(br::VertexInputBindingDescription::per_vertex(
+                binding as _,
+                s.buffer_stride,
+            ));
+
+            for (a, ad) in s.attributes.iter() {
+                let Some(loc) = shader.vertex_ipnut_location_for_semantic(&a.to_semantic()) else {
+                    tracing::warn!(attribute = ?a, "attribute is not supported by the shader, ignoring");
+                    continue;
+                };
+
+                attributes.push(br::VertexInputAttributeDescription(
+                    br::vk::VkVertexInputAttributeDescription {
+                        binding: binding as _,
+                        location: loc,
+                        format: ad.element_type.into_vk_format(),
+                        offset: ad.offset as _,
+                    },
+                ));
+            }
+        }
+
+        RuntimeMeshVkPipelineVertexInputState {
+            bindings,
+            attributes,
+        }
+    }
+
     pub fn vk_pipeline_input_assembly_state(&self) -> br::PipelineInputAssemblyStateCreateInfo {
         br::PipelineInputAssemblyStateCreateInfo::new(self.topology.into_vk())
+    }
+}
+
+impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV2D> {
+    type Resource = RuntimeMesh;
+
+    fn build_resource(
+        self,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> Self::Resource {
+        let vertex_count = self.vertices.len() as u32;
+
+        // TODO: batch resource creation/uploading
+        let mut prealloc = peridot::BufferPrealloc::new(engine.graphics());
+        let pos_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector2F32>(self.vertices.len()));
+        let misc_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector2F32>(self.vertices.len()));
+        let buffer_size = prealloc.total_size();
+        let device_buffer = mm
+            .allocate_device_local_buffer(
+                engine.graphics(),
+                prealloc
+                    .build_desc()
+                    .with_usage(br::BufferUsage::TRANSFER_DEST),
+            )
+            .expect("buffer.device.alloc");
+        let mut upload_buffer = mm
+            .allocate_upload_buffer(
+                engine.graphics(),
+                prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
+            )
+            .expect("buffer.upload.create");
+        upload_buffer
+            .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| {
+                for (n, v) in self.vertices.into_iter().enumerate() {
+                    unsafe {
+                        p.ptr()
+                            .byte_add(pos_stream_offset as usize)
+                            .cast::<peridot_math::Vector2F32>()
+                            .add(n)
+                            .write(v.pos);
+                        p.ptr()
+                            .byte_add(misc_stream_offset as usize)
+                            .cast::<peridot_math::Vector2F32>()
+                            .add(n)
+                            .write(v.uv);
+                    }
+                }
+            })
+            .expect("buffer.upload.write");
+        engine
+            .submit_commands(|rec| {
+                rec.copy_buffer(
+                    &upload_buffer,
+                    &device_buffer,
+                    &[br::BufferCopy::mirror(0, buffer_size)],
+                )
+                .pipeline_barrier(
+                    br::PipelineStageFlags::TRANSFER,
+                    br::PipelineStageFlags::VERTEX_INPUT,
+                    0,
+                    &[br::MemoryBarrier::new(
+                        br::AccessFlags::TRANSFER.write,
+                        br::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                    )],
+                    &[],
+                    &[],
+                )
+            })
+            .expect("upload.gfx_command");
+
+        RuntimeMesh {
+            gfx_resource: device_buffer,
+            topology: peridot_mesh::PrimitiveTopology::TriangleStrip,
+            vertex_count,
+            vertex_streams: vec![
+                RuntimeMeshVertexStream {
+                    buffer_offset: pos_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector2F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Position,
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float2,
+                        },
+                    )],
+                },
+                RuntimeMeshVertexStream {
+                    buffer_offset: misc_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector2F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Texcoord(0),
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float2,
+                        },
+                    )],
+                },
+            ],
+            index: None,
+        }
+    }
+}
+impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV> {
+    type Resource = RuntimeMesh;
+
+    fn build_resource(
+        self,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> Self::Resource {
+        let vertex_count = self.vertices.len() as u32;
+
+        // TODO: batch resource creation/uploading
+        let mut prealloc = peridot::BufferPrealloc::new(engine.graphics());
+        let pos_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector4F32>(self.vertices.len()));
+        let misc_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector4F32>(self.vertices.len()));
+        let buffer_size = prealloc.total_size();
+        let device_buffer = mm
+            .allocate_device_local_buffer(
+                engine.graphics(),
+                prealloc
+                    .build_desc()
+                    .with_usage(br::BufferUsage::TRANSFER_DEST),
+            )
+            .expect("buffer.device.alloc");
+        let mut upload_buffer = mm
+            .allocate_upload_buffer(
+                engine.graphics(),
+                prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
+            )
+            .expect("buffer.upload.create");
+        upload_buffer
+            .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| {
+                for (n, v) in self.vertices.into_iter().enumerate() {
+                    unsafe {
+                        p.ptr()
+                            .byte_add(pos_stream_offset as usize)
+                            .cast::<peridot_math::Vector4F32>()
+                            .add(n)
+                            .write(v.pos);
+                        p.ptr()
+                            .byte_add(misc_stream_offset as usize)
+                            .cast::<peridot_math::Vector4F32>()
+                            .add(n)
+                            .write(v.uv);
+                    }
+                }
+            })
+            .expect("buffer.upload.write");
+        engine
+            .submit_commands(|rec| {
+                rec.copy_buffer(
+                    &upload_buffer,
+                    &device_buffer,
+                    &[br::BufferCopy::mirror(0, buffer_size)],
+                )
+                .pipeline_barrier(
+                    br::PipelineStageFlags::TRANSFER,
+                    br::PipelineStageFlags::VERTEX_INPUT,
+                    0,
+                    &[br::MemoryBarrier::new(
+                        br::AccessFlags::TRANSFER.write,
+                        br::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                    )],
+                    &[],
+                    &[],
+                )
+            })
+            .expect("upload.gfx_command");
+
+        RuntimeMesh {
+            gfx_resource: device_buffer,
+            topology: peridot_mesh::PrimitiveTopology::TriangleStrip,
+            vertex_count,
+            vertex_streams: vec![
+                RuntimeMeshVertexStream {
+                    buffer_offset: pos_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector4F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Position,
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float4,
+                        },
+                    )],
+                },
+                RuntimeMeshVertexStream {
+                    buffer_offset: misc_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector4F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Texcoord(0),
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float4,
+                        },
+                    )],
+                },
+            ],
+            index: None,
+        }
     }
 }
 
@@ -558,6 +867,11 @@ impl RuntimeResource for RuntimeShader {
             AssetResource::Shader(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Shader(self)
     }
 }
 impl RuntimeShader {
@@ -867,6 +1181,11 @@ impl RuntimeResource for RuntimeMaterial {
             AssetResource::Material(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Material(self)
     }
 }
 impl RuntimeMaterial {
