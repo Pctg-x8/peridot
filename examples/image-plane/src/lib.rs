@@ -9,7 +9,9 @@ use peridot::math::{Camera, Matrix4, One, ProjectionMethod, Quaternion, Vector3}
 use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates, align2};
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_memory_manager::MemoryManager;
-use peridot_runtime_asset_manager::{RuntimeAssetManager, RuntimeMesh, TypedAssetResourceHandle};
+use peridot_runtime_asset_manager::{
+    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, TypedAssetResourceHandle,
+};
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -65,6 +67,10 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         e,
         &mut memory_manager,
     );
+    let mat = runtime_asset_manager
+        .load::<peridot_material::MaterialAsset>("plane", e, &mut memory_manager)
+        .expect("loading plane mat")
+        .expect("missing plane mat");
     let mut cam = Camera {
         projection: Some(ProjectionMethod::Physical {
             focal_length: 30.0,
@@ -79,8 +85,11 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     cam.look_at(Vector3::ZERO, None);
 
     let plane_object = object_data_storage.create_entity();
-    *object_data_storage.modify_render_data(plane_object) =
-        Some(EntityRenderData { mesh: plane_mesh });
+    *object_data_storage.modify_render_data(plane_object) = Some(EntityRenderData {
+        mesh: plane_mesh,
+        material: mat,
+        order_override: None,
+    });
 
     let mut prealloc = peridot::BufferPrealloc::new(e.graphics());
     let engine_uniform_camera_offset =
@@ -211,10 +220,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     let smp = br::SamplerObject::new(e.graphics().device().clone(), &br::SamplerCreateInfo::new())
         .expect("Creating Sampler");
-    let mat = runtime_asset_manager
-        .load::<peridot_material::MaterialAsset>("plane", e, &mut memory_manager)
-        .expect("loading plane mat")
-        .expect("missing plane mat");
     let mat_ref = runtime_asset_manager.get_typed(&mat).expect("invalid ref");
     println!(
         "{} {:?} {:?}",
@@ -763,6 +768,8 @@ pub struct TransformHandle(NonZeroUsize);
 
 pub struct EntityRenderData {
     pub mesh: TypedAssetResourceHandle<RuntimeMesh>,
+    pub material: TypedAssetResourceHandle<RuntimeMaterial>,
+    pub order_override: Option<usize>,
 }
 
 pub struct ObjectUniformBufferPage {
