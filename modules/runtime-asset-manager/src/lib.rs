@@ -117,11 +117,18 @@ impl AssetResourceHandle {
 }
 
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct TypedAssetResourceHandle<T: RuntimeResource>(
     AssetResourceHandle,
     core::marker::PhantomData<T>,
 );
+impl<T: RuntimeResource> Clone for TypedAssetResourceHandle<T> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: RuntimeResource> Copy for TypedAssetResourceHandle<T> {}
 impl<T: RuntimeResource> TypedAssetResourceHandle<T> {
     #[inline(always)]
     pub const fn into_untyped(self) -> AssetResourceHandle {

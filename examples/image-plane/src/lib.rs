@@ -9,7 +9,7 @@ use peridot::math::{Camera, Matrix4, One, ProjectionMethod, Quaternion, Vector3}
 use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates, align2};
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_memory_manager::MemoryManager;
-use peridot_runtime_asset_manager::RuntimeAssetManager;
+use peridot_runtime_asset_manager::{RuntimeAssetManager, RuntimeMesh, TypedAssetResourceHandle};
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -79,6 +79,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     cam.look_at(Vector3::ZERO, None);
 
     let plane_object = object_data_storage.create_entity();
+    *object_data_storage.modify_render_data(plane_object) =
+        Some(EntityRenderData { mesh: plane_mesh });
 
     let mut prealloc = peridot::BufferPrealloc::new(e.graphics());
     let engine_uniform_camera_offset =
@@ -735,6 +737,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 pub struct EntityData {
     pub graphic_device_uniform_offset: Option<usize>,
     pub transform: TransformHandle,
+    pub render_data: Option<EntityRenderData>,
 }
 
 #[repr(transparent)]
@@ -757,6 +760,10 @@ impl TransformData {
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TransformHandle(NonZeroUsize);
+
+pub struct EntityRenderData {
+    pub mesh: TypedAssetResourceHandle<RuntimeMesh>,
+}
 
 pub struct ObjectUniformBufferPage {
     pub buffer: br::vk::VkBuffer,
@@ -872,6 +879,7 @@ impl ObjectDataStorage {
         self.entities.push(EntityData {
             graphic_device_uniform_offset: None,
             transform: transform_handle,
+            render_data: None,
         });
 
         // should update for newly-created objects
@@ -889,6 +897,10 @@ impl ObjectDataStorage {
 
         self.dirty_transform_handles.insert(t);
         &mut self.transforms[t.0.get() - 1]
+    }
+
+    pub fn modify_render_data(&mut self, entity: EntityHandle) -> &mut Option<EntityRenderData> {
+        &mut self.entities[entity.0.get() - 1].render_data
     }
 
     pub fn sync_graphic_device_data(
