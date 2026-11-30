@@ -13,7 +13,7 @@ use peridot_runtime_asset_manager::{
     RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -47,7 +47,6 @@ impl br::VkHandle for LocalImageView {
 
 pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinker>) {
     let screen_size = e.back_buffer_size();
-    let screen_aspect = screen_size.0 as f32 / screen_size.1 as f32;
 
     let (bgm,): (PreloadedPlayableWav,) =
         futures_util::try_join!(e.load_async("bgm")).expect("asset loading");
@@ -59,7 +58,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     let mut memory_manager = MemoryManager::new(e.graphics());
     let mut runtime_asset_manager = RuntimeAssetManager::new();
-    let mut object_data_storage = ObjectDataStorage::new(e.graphics());
+    let mut object_data_storage = ObjectDataStorage::new(e.graphics(), &mut memory_manager);
     let mut staging_scratch_buffer = StagingScratchBuffer::new(e.graphics());
 
     let plane_mesh = runtime_asset_manager.create(
@@ -71,18 +70,24 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .load::<peridot_material::MaterialAsset>("plane", e, &mut memory_manager)
         .expect("loading plane mat")
         .expect("missing plane mat");
-    let mut cam = Camera {
-        projection: Some(ProjectionMethod::Physical {
+
+    let camera_object = object_data_storage.create_entity();
+    object_data_storage.set_camera(
+        camera_object,
+        ProjectionMethod::Physical {
             focal_length: 30.0,
-            sensor_size: peridot::math::Vector2(35.0, 24.0),
-            screen_fitting: peridot::math::PhysicalScreenFitting::Shrink,
-            lens_shift: peridot::math::Vector2(0.0, 0.0),
-        }),
-        position: Vector3(-4.0, -1.0, -3.0),
-        rotation: Quaternion::ONE,
-        depth_range: 1.0..10.0,
-    };
-    cam.look_at(Vector3::ZERO, None);
+            sensor_size: peridot_math::Vector2(35.0, 24.0),
+            screen_fitting: peridot_math::PhysicalScreenFitting::Shrink,
+            lens_shift: peridot_math::Vector2(0.0, 0.0),
+        },
+        (1.0f32..10.0f32).into(),
+        screen_size.0 as f32 / screen_size.1 as f32,
+    );
+    {
+        let tf = object_data_storage.modify_transform(camera_object);
+        tf.position = Vector3(-4.0, -1.0, -3.0);
+        tf.rotation = tf.position.look_at(Vector3::ZERO, None);
+    }
 
     let plane_object = object_data_storage.create_entity();
     *object_data_storage.modify_render_data(plane_object) = Some(EntityRenderData {
@@ -90,72 +95,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         material: mat,
         order_override: None,
     });
-
-    let mut prealloc = peridot::BufferPrealloc::new(e.graphics());
-    let engine_uniform_camera_offset =
-        prealloc.add(peridot::BufferContent::uniform::<CameraParameters>());
-    let [engine_uniform_buffer] = memory_manager
-        .allocate_device_local_buffer_array(
-            e.graphics(),
-            [prealloc
-                .build_desc()
-                .with_usage(br::BufferUsage::TRANSFER_DEST)],
-        )
-        .expect("Failed to allocate buffers");
-    let engine_uniform_buffer = RangedBuffer::from(engine_uniform_buffer);
-    #[cfg(feature = "debug")]
-    e.graphics_device()
-        .set_object_name(&engine_uniform_buffer.0, c"Engine Uniform Buffer")
-        .expect("Failed to set object name");
-
-    let [engine_uniform_buffer_stg] = memory_manager
-        .allocate_upload_buffer_array(
-            e.graphics(),
-            [prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC)],
-        )
-        .expect("Failed to allocate upload buffer");
-    let mut engine_uniform_buffer_stg = RangedBuffer::from(engine_uniform_buffer_stg);
-    engine_uniform_buffer_stg
-        .0
-        .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| unsafe {
-            p.ptr()
-                .byte_add(engine_uniform_camera_offset as _)
-                .cast()
-                .write(CameraParameters {
-                    view_projection_matrix: cam.view_projection_matrix(screen_aspect),
-                });
-        })
-        .expect("Failed to write initial data");
-
-    let pre_configure_awaiter = e
-        .submit_commands_async(|r| {
-            let [mut_uniform_in_barrier, mut_uniform_out_barrier] = engine_uniform_buffer_stg
-                .make_ref()
-                .usage_barrier3_switching(BufferUsage::HOST_RW, BufferUsage::TRANSFER_SRC);
-
-            let in_barriers = PipelineBarrier::new()
-                .with_barriers([
-                    mut_uniform_in_barrier,
-                    engine_uniform_buffer
-                        .make_ref()
-                        .usage_barrier(BufferUsage::UNUSED, BufferUsage::TRANSFER_DST),
-                ])
-                .by_region();
-            let out_barriers = PipelineBarrier::new()
-                .with_barriers([
-                    engine_uniform_buffer
-                        .make_ref()
-                        .usage_barrier(BufferUsage::TRANSFER_DST, BufferUsage::VERTEX_UNIFORM),
-                    mut_uniform_out_barrier,
-                ])
-                .by_region();
-            let init_engine_uniform =
-                engine_uniform_buffer.byref_mirror_from(&engine_uniform_buffer_stg);
-            let copies = init_engine_uniform;
-
-            copies.between(in_barriers, out_barriers).execute(r)
-        })
-        .expect("Failed to submit pre-configure commands");
 
     let mut update_cb =
         CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
@@ -214,17 +153,9 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .collect::<Result<Vec<_>, _>>()
         .expect("Bind Framebuffer");
 
-    pre_configure_awaiter
-        .await
-        .expect("Failed to pre-configure resources");
-
     let smp = br::SamplerObject::new(e.graphics().device().clone(), &br::SamplerCreateInfo::new())
         .expect("Creating Sampler");
     let mat_ref = runtime_asset_manager.get_typed(&mat).expect("invalid ref");
-    println!(
-        "{} {:?} {:?}",
-        mat_ref.wireframed, mat_ref.culling, mat_ref.prim_order
-    );
     let shader_ref = runtime_asset_manager
         .get_typed(&mat_ref.shader)
         .expect("invalid ref");
@@ -403,15 +334,10 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         }
         if let Some(dp) = shader_ref.asset.camera_parameters_placement {
             descriptor_writes.push(descriptors[dp.set as usize].binding_at(dp.binding).write(
-                br::DescriptorContents::UniformBuffer(vec![
-                        engine_uniform_buffer
-                            .subslice_ref(
-                                engine_uniform_camera_offset
-                                    ..engine_uniform_camera_offset
-                                        + size_of::<CameraParameters>() as u64,
-                            )
-                            .into_descriptor_buffer_ref(),
-                    ]),
+                br::DescriptorContents::UniformBuffer(vec![br::DescriptorBufferInfo::new(
+                    &object_data_storage.camera_parameter_manager.pages[0].buffer,
+                    0..GraphicDeviceCameraParameterBufferPage::BYTE_LENGTH as _,
+                )]),
             ));
         }
         shader_ref.write_descriptor_sets(
@@ -598,10 +524,11 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
 
                 // sync transform
-                let object_uniform_copies =
+                let sync_req =
                     object_data_storage.sync_graphic_device_data(&mut staging_scratch_buffer);
 
-                let should_update = !object_uniform_copies.is_empty();
+                let should_update = !sync_req.object_uniform_copies.is_empty()
+                    || !sync_req.camera_uniform_copies.is_empty();
                 if should_update {
                     unsafe {
                         update_cb.reset().expect("update_cb.reset");
@@ -611,7 +538,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         .begin(&br::CommandBufferBeginInfo::new())
                         .expect("update_cb.begin");
 
-                    if !object_uniform_copies.is_empty() {
+                    if !sync_req.object_uniform_copies.is_empty() {
                         rec = rec
                             .copy_buffer(
                                 br::VkHandleRef::from_raw_ref(
@@ -620,7 +547,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                                 br::VkHandleRef::from_raw_ref(
                                     &object_data_storage.object_uniform_buffer[0].buffer,
                                 ),
-                                &object_uniform_copies
+                                &sync_req
+                                    .object_uniform_copies
                                     .into_iter()
                                     .map(|(r#do, so, size)| {
                                         br::BufferCopy(br::vk::VkBufferCopy {
@@ -635,6 +563,37 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                                 br::PipelineStageFlags::TRANSFER,
                                 br::PipelineStageFlags::VERTEX_SHADER
                                     | br::PipelineStageFlags::FRAGMENT_SHADER,
+                                0,
+                                &[br::MemoryBarrier::new(
+                                    br::AccessFlags::TRANSFER.write,
+                                    br::AccessFlags::UNIFORM_READ,
+                                )],
+                                &[],
+                                &[],
+                            );
+                    }
+                    if !sync_req.camera_uniform_copies.is_empty() {
+                        rec = rec
+                            .copy_buffer(
+                                br::VkHandleRef::from_raw_ref(
+                                    &staging_scratch_buffer.pages[0].buffer,
+                                ),
+                                &object_data_storage.camera_parameter_manager.pages[0].buffer,
+                                &sync_req
+                                    .camera_uniform_copies
+                                    .into_iter()
+                                    .map(|(r#do, so)| {
+                                        br::BufferCopy(br::vk::VkBufferCopy {
+                                            srcOffset: so as _,
+                                            dstOffset: r#do as _,
+                                            size: size_of::<CameraParameters>() as _,
+                                        })
+                                    })
+                                    .collect::<Vec<_>>(),
+                            )
+                            .pipeline_barrier(
+                                br::PipelineStageFlags::TRANSFER,
+                                br::PipelineStageFlags::VERTEX_SHADER,
                                 0,
                                 &[br::MemoryBarrier::new(
                                     br::AccessFlags::TRANSFER.write,
@@ -743,6 +702,7 @@ pub struct EntityData {
     pub graphic_device_uniform_offset: Option<usize>,
     pub transform: TransformHandle,
     pub render_data: Option<EntityRenderData>,
+    pub camera: Option<CameraHandle>,
 }
 
 #[repr(transparent)]
@@ -771,6 +731,18 @@ pub struct EntityRenderData {
     pub material: TypedAssetResourceHandle<RuntimeMaterial>,
     pub order_override: Option<usize>,
 }
+
+pub struct CameraData {
+    pub bound_entity: EntityHandle,
+    pub projection_method: peridot_math::ProjectionMethod,
+    pub depth_range: core::range::Range<f32>,
+    pub output_aspect_wh: f32,
+    pub graphic_device_camera_data_slot_index: Option<usize>,
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CameraHandle(NonZeroUsize);
 
 pub struct ObjectUniformBufferPage {
     pub buffer: br::vk::VkBuffer,
@@ -848,7 +820,10 @@ pub struct ObjectDataStorage {
     pub entities: Vec<EntityData>,
     pub transforms: Vec<TransformData>,
     pub dirty_transform_handles: HashSet<TransformHandle>,
+    pub cameras: Vec<CameraData>,
+    pub dirty_camera_handles: HashSet<CameraHandle>,
     pub object_uniform_buffer: Vec<ObjectUniformBufferPage>,
+    pub camera_parameter_manager: GraphicDeviceCameraParameterManager,
 }
 impl ObjectDataStorage {
     pub unsafe fn drop(self, gfx: &peridot::Graphics) {
@@ -859,7 +834,7 @@ impl ObjectDataStorage {
         }
     }
 
-    pub fn new(gfx: &peridot::Graphics) -> Self {
+    pub fn new(gfx: &peridot::Graphics, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
         let mut object_uniform_buffer = Vec::new();
         object_uniform_buffer.push(ObjectUniformBufferPage::new(gfx));
 
@@ -867,7 +842,10 @@ impl ObjectDataStorage {
             entities: Vec::with_capacity(1024),
             transforms: Vec::with_capacity(1024),
             dirty_transform_handles: HashSet::new(),
+            cameras: Vec::with_capacity(8),
+            dirty_camera_handles: HashSet::new(),
             object_uniform_buffer,
+            camera_parameter_manager: GraphicDeviceCameraParameterManager::new(gfx, mm),
         }
     }
 
@@ -887,6 +865,7 @@ impl ObjectDataStorage {
             graphic_device_uniform_offset: None,
             transform: transform_handle,
             render_data: None,
+            camera: None,
         });
 
         // should update for newly-created objects
@@ -910,31 +889,165 @@ impl ObjectDataStorage {
         &mut self.entities[entity.0.get() - 1].render_data
     }
 
+    pub fn set_camera(
+        &mut self,
+        entity: EntityHandle,
+        projection_method: peridot_math::ProjectionMethod,
+        depth_range: core::range::Range<f32>,
+        output_aspect_wh: f32,
+    ) {
+        match self.entities[entity.0.get() - 1].camera {
+            Some(c) => {
+                self.cameras[c.0.get() - 1].projection_method = projection_method;
+                self.cameras[c.0.get() - 1].depth_range = depth_range;
+                self.dirty_camera_handles.insert(c);
+            }
+            None => {
+                // new camera
+                self.cameras.push(CameraData {
+                    bound_entity: entity,
+                    projection_method,
+                    depth_range,
+                    output_aspect_wh,
+                    graphic_device_camera_data_slot_index: None,
+                });
+                let camera_handle =
+                    CameraHandle(unsafe { NonZeroUsize::new_unchecked(self.cameras.len()) });
+                self.entities[entity.0.get() - 1].camera = Some(camera_handle);
+                self.dirty_camera_handles.insert(camera_handle);
+            }
+        }
+    }
+
     pub fn sync_graphic_device_data(
         &mut self,
         staging_scratch_buffer: &mut StagingScratchBuffer,
-    ) -> Vec<(usize, usize, usize)> {
-        let mut uniform_copies = Vec::new();
+    ) -> SyncGraphicDeviceData {
+        let mut extreq = SyncGraphicDeviceData {
+            object_uniform_copies: Vec::new(),
+            camera_uniform_copies: Vec::new(),
+        };
 
         // TODO: 親子関係を洗い出して、親から処理する必要がある
         for t in self.dirty_transform_handles.drain() {
             let transform = &self.transforms[t.0.get() - 1];
 
-            // TODO: 本来はRendererを持つかでUniformBufferを割り当てるか分岐する
-            let uniform_offset = *self.entities[transform.bound_entity.0.get() - 1]
-                .graphic_device_uniform_offset
-                .get_or_insert_with(|| self.object_uniform_buffer[0].allocate());
-            let staging_offset = staging_scratch_buffer.push_data(ObjectParameters {
-                transform_matrix: transform.build_matrix(),
-            });
-            uniform_copies.push((
-                uniform_offset,
-                staging_offset,
-                size_of::<ObjectParameters>(),
-            ));
+            if let Some(h) = self.entities[transform.bound_entity.0.get() - 1].camera {
+                // update camera data(transform changed)
+                self.dirty_camera_handles.insert(h);
+            }
+
+            if let Some(_) = self.entities[transform.bound_entity.0.get() - 1].render_data {
+                let uniform_offset = *self.entities[transform.bound_entity.0.get() - 1]
+                    .graphic_device_uniform_offset
+                    .get_or_insert_with(|| self.object_uniform_buffer[0].allocate());
+                let staging_offset = staging_scratch_buffer.push_data(ObjectParameters {
+                    transform_matrix: transform.build_matrix(),
+                });
+                extreq.object_uniform_copies.push((
+                    uniform_offset,
+                    staging_offset,
+                    size_of::<ObjectParameters>(),
+                ));
+            }
         }
 
-        uniform_copies
+        for c in self.dirty_camera_handles.drain() {
+            let camera = &mut self.cameras[c.0.get() - 1];
+            let transform = &self.transforms[self.entities[camera.bound_entity.0.get() - 1]
+                .transform
+                .0
+                .get()
+                - 1];
+
+            let uniform_offset = *camera
+                .graphic_device_camera_data_slot_index
+                .get_or_insert_with(|| self.camera_parameter_manager.alloc());
+            let staging_offset = staging_scratch_buffer.push_data(CameraParameters {
+                view_projection_matrix: peridot_math::Camera {
+                    projection: Some(camera.projection_method.clone()),
+                    depth_range: camera.depth_range.into(),
+                    position: transform.position,
+                    rotation: transform.rotation,
+                }
+                .view_projection_matrix(camera.output_aspect_wh),
+            });
+            extreq
+                .camera_uniform_copies
+                .push((uniform_offset, staging_offset));
+        }
+
+        extreq
+    }
+}
+
+pub struct SyncGraphicDeviceData {
+    pub object_uniform_copies: Vec<(usize, usize, usize)>,
+    pub camera_uniform_copies: Vec<(usize, usize)>,
+}
+
+pub struct GraphicDeviceCameraParameterBufferPage {
+    buffer: peridot_memory_manager::Buffer,
+}
+impl GraphicDeviceCameraParameterBufferPage {
+    const MAX_SLOT: usize = 64;
+    const BYTE_LENGTH: usize = Self::MAX_SLOT * size_of::<CameraParameters>();
+    const _CONST_ASSERT: () = const { assert!(Self::MAX_SLOT.is_power_of_two()) };
+
+    pub fn new(gfx: &peridot::Graphics, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
+        let buffer = mm
+            .allocate_device_local_buffer(
+                gfx,
+                br::BufferCreateInfo::new(
+                    Self::BYTE_LENGTH as _,
+                    br::BufferUsage::UNIFORM_BUFFER | br::BufferUsage::TRANSFER_DEST,
+                ),
+            )
+            .expect("buffer.create");
+
+        Self { buffer }
+    }
+}
+
+pub struct GraphicDeviceCameraParameterManager {
+    free_top: usize,
+    free_slots: BTreeSet<usize>,
+    pages: Vec<GraphicDeviceCameraParameterBufferPage>,
+}
+impl GraphicDeviceCameraParameterManager {
+    pub fn new(gfx: &peridot::Graphics, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
+        Self {
+            free_top: 0,
+            free_slots: BTreeSet::new(),
+            pages: vec![GraphicDeviceCameraParameterBufferPage::new(gfx, mm)],
+        }
+    }
+
+    pub fn alloc(&mut self) -> usize {
+        if let Some(x) = self.free_slots.pop_first() {
+            return x;
+        }
+
+        self.free_top += 1;
+        self.free_top - 1
+    }
+
+    pub fn release(&mut self, slot: usize) {
+        if slot == self.free_top - 1 {
+            self.free_top -= 1;
+            return;
+        }
+
+        self.free_slots.insert(slot);
+    }
+
+    /// `(page, offset)`
+    pub fn slot_to_buffer_pointer(slot: usize) -> (usize, br::DeviceSize) {
+        const OFFSET_MASK: usize = GraphicDeviceCameraParameterBufferPage::MAX_SLOT - 1;
+        const PAGE_INDEX_SHIFTS: u32 =
+            GraphicDeviceCameraParameterBufferPage::MAX_SLOT.trailing_zeros();
+
+        (slot >> PAGE_INDEX_SHIFTS, (slot & OFFSET_MASK) as _)
     }
 }
 

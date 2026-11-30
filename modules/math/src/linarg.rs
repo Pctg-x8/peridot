@@ -1192,6 +1192,80 @@ where
     }
 }
 
+// Vector common ops //
+impl<T> Vector3<T> {
+    /// Sets rotation of the camera to look at a point
+    pub fn look_at(&self, target: Self, upvec: Option<Self>) -> Quaternion<T>
+    where
+        T: One + Zero + Real + Copy + Neg<Output = T>,
+    {
+        match upvec {
+            None => {
+                // upfree rotation
+                let eyedir = (target - *self).normalize();
+                let basedir = Vector3::forward();
+
+                let axis = basedir.cross(&eyedir);
+                if axis.len2() == T::ZERO {
+                    // same direction as basedir
+                    return Quaternion::ONE;
+                }
+                let angle = basedir.dot(eyedir).acos();
+                Quaternion::new(-angle, axis.normalize())
+            }
+            Some(up) => {
+                // upfixed rotation(traditional)
+                let forward = (target - *self).normalize();
+                let right = up.cross(&forward);
+                let up = forward.cross(&right);
+                let m = Matrix3(
+                    [right.0, right.1, right.2],
+                    [up.0, up.1, up.2],
+                    [forward.0, forward.1, forward.2],
+                );
+
+                // mat -> quat: https://www.euclideanspace.com/maths/geometry/rotations/conversions/matrixToQuaternion/
+                let trace = m.0[0] + m.1[1] + m.2[2];
+                let v2 = T::ONE + T::ONE;
+                let v4 = T::ONE + T::ONE + T::ONE + T::ONE;
+                if trace > T::ZERO {
+                    let s = (trace + T::ONE).sqrt() * v2;
+                    Quaternion(
+                        (m.2[1] - m.1[2]) / s,
+                        (m.0[2] - m.2[0]) / s,
+                        (m.1[0] - m.0[1]) / s,
+                        s / v4,
+                    )
+                } else if m.0[0] > m.1[1] && m.0[0] > m.2[2] {
+                    let s = (T::ONE + m.0[0] - m.1[1] - m.2[2]).sqrt() * v2;
+                    Quaternion(
+                        s / v4,
+                        (m.0[1] + m.1[0]) / s,
+                        (m.0[2] + m.2[0]) / s,
+                        (m.2[1] - m.1[2]) / s,
+                    )
+                } else if m.1[1] > m.2[2] {
+                    let s = (T::ONE + m.1[1] - m.0[0] - m.2[2]).sqrt() * v2;
+                    Quaternion(
+                        (m.0[1] + m.1[0]) / s,
+                        s / v4,
+                        (m.1[2] + m.2[1]) / s,
+                        (m.0[2] - m.2[0]) / s,
+                    )
+                } else {
+                    let s = (T::ONE + m.2[2] - m.0[0] - m.1[1]).sqrt() * v2;
+                    Quaternion(
+                        (m.0[2] + m.2[0]) / s,
+                        (m.1[2] + m.2[1]) / s,
+                        s / v4,
+                        (m.1[0] - m.0[1]) / s,
+                    )
+                }
+            }
+        }
+    }
+}
+
 // External Interops //
 #[cfg(feature = "bedrock-interop")]
 mod bedrock_interop;
