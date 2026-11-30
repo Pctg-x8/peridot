@@ -334,7 +334,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         }
         if let Some(dp) = shader_ref.asset.camera_parameters_placement {
             descriptor_writes.push(descriptors[dp.set as usize].binding_at(dp.binding).write(
-                br::DescriptorContents::UniformBuffer(vec![br::DescriptorBufferInfo::new(
+                br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
                     &object_data_storage.camera_parameter_manager.pages[0].buffer,
                     0..GraphicDeviceCameraParameterBufferPage::BYTE_LENGTH as _,
                 )]),
@@ -393,7 +393,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             &pl,
             0,
             descriptors.clone(),
-            &[0u32],
+            &[0u32, 0u32],
         ));
     let color_renders = BindGraphicsPipeline(&gp).then(render_image_plane);
 

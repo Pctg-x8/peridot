@@ -1129,8 +1129,8 @@ impl AssetResourceType for peridot_shader::asset::AssetCore {
             if let Some(pd) = asset.camera_parameters_placement
                 && set == pd.set
             {
-                bindings.push(br::DescriptorType::UniformBuffer.make_binding(pd.binding, 1));
-                pool_size.uniform_buffer += 1;
+                bindings.push(br::DescriptorType::UniformBufferDynamic.make_binding(pd.binding, 1));
+                pool_size.uniform_buffer_dynamic += 1;
             }
             bindings.extend(
                 asset
