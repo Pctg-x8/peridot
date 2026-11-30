@@ -13,7 +13,7 @@ use peridot_runtime_asset_manager::{
     RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -90,11 +90,12 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     }
 
     let plane_object = object_data_storage.create_entity();
-    *object_data_storage.modify_render_data(plane_object) = Some(EntityRenderData {
-        mesh: plane_mesh,
-        material: mat,
-        order_override: None,
-    });
+    *object_data_storage.modify_render_data(plane_object, &runtime_asset_manager) =
+        Some(EntityRenderData {
+            mesh: plane_mesh,
+            material: mat,
+            order_override: None,
+        });
 
     let mut update_cb =
         CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
@@ -524,8 +525,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
 
                 // sync transform
-                let sync_req =
-                    object_data_storage.sync_graphic_device_data(&mut staging_scratch_buffer);
+                let sync_req = object_data_storage
+                    .sync_graphic_device_data(&mut staging_scratch_buffer, &runtime_asset_manager);
 
                 let should_update = !sync_req.object_uniform_copies.is_empty()
                     || !sync_req.camera_uniform_copies.is_empty();
@@ -724,7 +725,7 @@ pub struct TransformHandle(NonZeroUsize);
 pub struct EntityRenderData {
     pub mesh: TypedAssetResourceHandle<RuntimeMesh>,
     pub material: TypedAssetResourceHandle<RuntimeMaterial>,
-    pub order_override: Option<usize>,
+    pub order_override: Option<i32>,
 }
 
 pub struct CameraData {
@@ -819,6 +820,9 @@ pub struct ObjectDataStorage {
     pub dirty_camera_handles: HashSet<CameraHandle>,
     pub object_uniform_buffer: Vec<ObjectUniformBufferPage>,
     pub camera_parameter_manager: GraphicDeviceCameraParameterManager,
+    pub dirty_render_data: HashMap<EntityHandle, Option<i32>>,
+    pub ordered_render_entities: BTreeMap<i32, HashSet<EntityHandle>>,
+    pub dirty_ordered_render_entities: bool,
 }
 impl ObjectDataStorage {
     pub unsafe fn drop(self, gfx: &peridot::Graphics) {
@@ -841,6 +845,9 @@ impl ObjectDataStorage {
             dirty_camera_handles: HashSet::new(),
             object_uniform_buffer,
             camera_parameter_manager: GraphicDeviceCameraParameterManager::new(gfx, mm),
+            dirty_render_data: HashMap::new(),
+            ordered_render_entities: BTreeMap::new(),
+            dirty_ordered_render_entities: true,
         }
     }
 
@@ -880,7 +887,31 @@ impl ObjectDataStorage {
         &mut self.transforms[t.0.get() - 1]
     }
 
-    pub fn modify_render_data(&mut self, entity: EntityHandle) -> &mut Option<EntityRenderData> {
+    pub fn modify_render_data(
+        &mut self,
+        entity: EntityHandle,
+        asset_mgr: &RuntimeAssetManager,
+    ) -> &mut Option<EntityRenderData> {
+        self.dirty_render_data.entry(entity).or_insert_with(|| {
+            self.entities[entity.0.get() - 1]
+                .render_data
+                .as_ref()
+                .map(|rd| {
+                    rd.order_override.unwrap_or_else(|| {
+                        asset_mgr
+                            .get_typed(
+                                &asset_mgr
+                                    .get_typed(&rd.material)
+                                    .expect("invalid material ref")
+                                    .shader,
+                            )
+                            .expect("invalid shader ref")
+                            .asset
+                            .render_order
+                    })
+                })
+        });
+
         &mut self.entities[entity.0.get() - 1].render_data
     }
 
@@ -917,6 +948,7 @@ impl ObjectDataStorage {
     pub fn sync_graphic_device_data(
         &mut self,
         staging_scratch_buffer: &mut StagingScratchBuffer,
+        asset_mgr: &RuntimeAssetManager,
     ) -> SyncGraphicDeviceData {
         let mut extreq = SyncGraphicDeviceData {
             object_uniform_copies: Vec::new(),
@@ -970,6 +1002,86 @@ impl ObjectDataStorage {
             extreq
                 .camera_uniform_copies
                 .push((uniform_offset, staging_offset));
+        }
+
+        for (e, org_order) in self.dirty_render_data.drain() {
+            match (org_order, &self.entities[e.0.get() - 1].render_data) {
+                (None, None) => { /* nop(no changes?) */ }
+                (Some(ord), None) => {
+                    // removed
+                    let should_remove = if let Some(d) = self.ordered_render_entities.get_mut(&ord)
+                    {
+                        d.remove(&e);
+                        d.is_empty()
+                    } else {
+                        false
+                    };
+                    if should_remove {
+                        self.ordered_render_entities.remove(&ord);
+                    }
+                    self.dirty_ordered_render_entities = true;
+                }
+                (None, Some(rd)) => {
+                    // added
+                    self.ordered_render_entities
+                        .entry(rd.order_override.unwrap_or_else(|| {
+                            asset_mgr
+                                .get_typed(
+                                    &asset_mgr
+                                        .get_typed(&rd.material)
+                                        .expect("invalid material ref")
+                                        .shader,
+                                )
+                                .expect("invalid shader ref")
+                                .asset
+                                .render_order
+                        }))
+                        .or_insert_with(HashSet::new)
+                        .insert(e);
+                    self.dirty_ordered_render_entities = true;
+                }
+                (Some(ord), Some(rd)) => {
+                    // maybe reorder
+                    let new_ord = rd.order_override.unwrap_or_else(|| {
+                        asset_mgr
+                            .get_typed(
+                                &asset_mgr
+                                    .get_typed(&rd.material)
+                                    .expect("invalid material ref")
+                                    .shader,
+                            )
+                            .expect("invalid shader ref")
+                            .asset
+                            .render_order
+                    });
+                    if ord != new_ord {
+                        // reorder
+                        let should_remove =
+                            if let Some(d) = self.ordered_render_entities.get_mut(&ord) {
+                                d.remove(&e);
+                                d.is_empty()
+                            } else {
+                                false
+                            };
+                        if should_remove {
+                            self.ordered_render_entities.remove(&ord);
+                        }
+                        self.ordered_render_entities
+                            .entry(new_ord)
+                            .or_insert_with(HashSet::new)
+                            .insert(e);
+
+                        self.dirty_ordered_render_entities = true;
+                    }
+                }
+            }
+        }
+
+        if core::mem::replace(&mut self.dirty_ordered_render_entities, false) {
+            println!(
+                "ordered render entities updated: {:?}",
+                self.ordered_render_entities
+            );
         }
 
         extreq

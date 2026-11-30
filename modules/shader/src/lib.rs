@@ -379,6 +379,19 @@ pub fn build(source_path: impl AsRef<Path>, env: &Environment) -> Result<AssetVk
         return Err(BuildError::GenericFailure);
     }
 
+    let mut render_order: Option<i32> = None;
+    if let Some(ref fsh_interface) = fsh_interface {
+        for a in fsh_interface.additional_attributes.iter() {
+            if let &FragmentShaderAdditionalAttribute::RenderOrder(o) = a {
+                if render_order.is_some() {
+                    tracing::warn!("overriding render order...");
+                }
+
+                render_order = Some(o);
+            }
+        }
+    }
+
     let object_parameters_placement = collected
         .object_parameters_var
         .map(|x| {
@@ -442,6 +455,7 @@ pub fn build(source_path: impl AsRef<Path>, env: &Environment) -> Result<AssetVk
         blending: fsh_interface.map_or_default(|x| {
             FragmentShaderBlendingConfiguration::collect(x.additional_attributes.iter())
         }),
+        render_order: render_order.unwrap_or(crate::slang_bridge::DEFAULT_RENDER_ORDER),
     })
 }
 

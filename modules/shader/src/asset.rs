@@ -348,6 +348,7 @@ pub struct AssetVk {
     pub object_parameters_placement: Option<AssetDescriptorPointer>,
     pub camera_parameters_placement: Option<AssetDescriptorPointer>,
     pub blending: FragmentShaderBlendingConfiguration,
+    pub render_order: i32,
 }
 impl peridot::LogicalAssetData for AssetVk {
     const ASSET_TYPE: peridot::AssetType = peridot::ASSET_TYPE_SHADER;
@@ -390,8 +391,9 @@ impl AssetVk {
             p.write(w)?;
         }
 
-        // blending
+        // fsh config
         self.blending.write(w)?;
+        w.write_all(&self.render_order.to_ne_bytes())?;
 
         // input layouts
         VariableULong(self.vertex_inputs.len() as _).write(w)?;
@@ -464,6 +466,15 @@ impl AssetVk {
 
         // blending
         let blending = FragmentShaderBlendingConfiguration::read(r, !is_native_endian)?;
+        let mut render_order = core::mem::MaybeUninit::<i32>::uninit();
+        r.read_exact(unsafe {
+            core::slice::from_raw_parts_mut(render_order.as_mut_ptr().cast(), size_of::<i32>())
+        })?;
+        let render_order = if is_native_endian {
+            unsafe { render_order.assume_init() }
+        } else {
+            unsafe { render_order.assume_init() }.swap_bytes()
+        };
 
         // input layouts
         let vertex_input_count = VariableULong::read(r)?.0 as usize;
@@ -548,6 +559,7 @@ impl AssetVk {
             object_parameters_placement,
             camera_parameters_placement,
             blending,
+            render_order,
         })
     }
 }

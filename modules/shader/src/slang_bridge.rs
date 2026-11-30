@@ -13,10 +13,13 @@ pub const CAMERA_PARAMETERS_FULL_TYPE_NAME: &CStr = c"peridot.CameraParameters";
 pub const MATERIAL_PROPERTY_ATTR_NAME: &CStr = c"peridot_material_property";
 pub const PROPERTY_NAME_ATTR_NAME: &CStr = c"peridot_property_name";
 
+pub const DEFAULT_RENDER_ORDER: i32 = 100; // RenderOrderBase::Opaque
+
 #[derive(Debug)]
 pub enum FragmentShaderAdditionalAttribute {
     Blending(BlendingAttachment, Blending),
     BlendingConstant([f32; 4]),
+    RenderOrder(i32),
 }
 impl FragmentShaderAdditionalAttribute {
     #[tracing::instrument(skip(a), fields(name = ?a.name()))]
@@ -154,6 +157,17 @@ impl FragmentShaderAdditionalAttribute {
                         .inspect_err(|e| tracing::warn!(reason = ?e, "argument_value_float"))
                         .ok()?,
                 ]))
+            }
+            x if x == c"peridot_render_order" => {
+                if !validate_argument_count(a, 1) {
+                    return None;
+                }
+
+                Some(Self::RenderOrder(
+                    a.argument_value_int(0)
+                        .inspect_err(|e| tracing::warn!(reason = ?e, "argument_value_int"))
+                        .ok()?,
+                ))
             }
             name => {
                 tracing::warn!(?name, "unknown fragment shader attribute");

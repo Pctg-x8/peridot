@@ -48,6 +48,11 @@ public enum BlendPreset {
   StraightAlpha = 1,
   PremultipliedAlpha = 2,
 }
+
+public enum RenderOrderBase : int {
+  Opaque = 100,
+  Transparent = 200,
+}
 }
 
 [__AttributeUsage(_AttributeTargets.Param)]
@@ -120,4 +125,9 @@ public struct peridot_blending_alpha_forAttribute {
 [__AttributeUsage(_AttributeTargets.Function)]
 public struct peridot_blending_constAttribute {
   float r, g, b, a;
+}
+
+[__AttributeUsage(_AttributeTargets.Function)]
+public struct peridot_render_orderAttribute {
+  int order;
 }
