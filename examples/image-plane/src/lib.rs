@@ -5,7 +5,7 @@ use bedrock::{
 use br::Device;
 use parking_lot::RwLock;
 use peridot::audio::PreloadedPlayableWav;
-use peridot::math::{Camera, Matrix4, One, ProjectionMethod, Quaternion, Vector3};
+use peridot::math::{Matrix4, One, ProjectionMethod, Quaternion, Vector3};
 use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates, align2};
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_memory_manager::MemoryManager;
@@ -538,70 +538,65 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         .begin(&br::CommandBufferBeginInfo::new())
                         .expect("update_cb.begin");
 
+                    let mut mem_barrier_out = 0;
+                    let mut mem_barrier_out_stages = br::PipelineStageFlags(0);
                     if !sync_req.object_uniform_copies.is_empty() {
-                        rec = rec
-                            .copy_buffer(
-                                br::VkHandleRef::from_raw_ref(
-                                    &staging_scratch_buffer.pages[0].buffer,
-                                ),
-                                br::VkHandleRef::from_raw_ref(
-                                    &object_data_storage.object_uniform_buffer[0].buffer,
-                                ),
-                                &sync_req
-                                    .object_uniform_copies
-                                    .into_iter()
-                                    .map(|(r#do, so, size)| {
-                                        br::BufferCopy(br::vk::VkBufferCopy {
-                                            srcOffset: so as _,
-                                            dstOffset: r#do as _,
-                                            size: size as _,
-                                        })
+                        rec = rec.copy_buffer(
+                            br::VkHandleRef::from_raw_ref(&staging_scratch_buffer.pages[0].buffer),
+                            br::VkHandleRef::from_raw_ref(
+                                &object_data_storage.object_uniform_buffer[0].buffer,
+                            ),
+                            &sync_req
+                                .object_uniform_copies
+                                .into_iter()
+                                .map(|(r#do, so, size)| {
+                                    br::BufferCopy(br::vk::VkBufferCopy {
+                                        srcOffset: so as _,
+                                        dstOffset: r#do as _,
+                                        size: size as _,
                                     })
-                                    .collect::<Vec<_>>(),
-                            )
-                            .pipeline_barrier(
-                                br::PipelineStageFlags::TRANSFER,
-                                br::PipelineStageFlags::VERTEX_SHADER
-                                    | br::PipelineStageFlags::FRAGMENT_SHADER,
-                                0,
-                                &[br::MemoryBarrier::new(
-                                    br::AccessFlags::TRANSFER.write,
-                                    br::AccessFlags::UNIFORM_READ,
-                                )],
-                                &[],
-                                &[],
-                            );
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+
+                        mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
+                        mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER
+                            | br::PipelineStageFlags::FRAGMENT_SHADER;
                     }
                     if !sync_req.camera_uniform_copies.is_empty() {
-                        rec = rec
-                            .copy_buffer(
-                                br::VkHandleRef::from_raw_ref(
-                                    &staging_scratch_buffer.pages[0].buffer,
-                                ),
-                                &object_data_storage.camera_parameter_manager.pages[0].buffer,
-                                &sync_req
-                                    .camera_uniform_copies
-                                    .into_iter()
-                                    .map(|(r#do, so)| {
-                                        br::BufferCopy(br::vk::VkBufferCopy {
-                                            srcOffset: so as _,
-                                            dstOffset: r#do as _,
-                                            size: size_of::<CameraParameters>() as _,
-                                        })
+                        rec = rec.copy_buffer(
+                            br::VkHandleRef::from_raw_ref(&staging_scratch_buffer.pages[0].buffer),
+                            &object_data_storage.camera_parameter_manager.pages[0].buffer,
+                            &sync_req
+                                .camera_uniform_copies
+                                .into_iter()
+                                .map(|(r#do, so)| {
+                                    br::BufferCopy(br::vk::VkBufferCopy {
+                                        srcOffset: so as _,
+                                        dstOffset: r#do as _,
+                                        size: size_of::<CameraParameters>() as _,
                                     })
-                                    .collect::<Vec<_>>(),
-                            )
-                            .pipeline_barrier(
-                                br::PipelineStageFlags::TRANSFER,
-                                br::PipelineStageFlags::VERTEX_SHADER,
-                                0,
-                                &[br::MemoryBarrier::new(
-                                    br::AccessFlags::TRANSFER.write,
-                                    br::AccessFlags::UNIFORM_READ,
-                                )],
-                                &[],
-                                &[],
-                            );
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+
+                        mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
+                        mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER;
+                    }
+
+                    if mem_barrier_out != 0 {
+                        // needs out barriers
+                        rec = rec.pipeline_barrier(
+                            br::PipelineStageFlags::TRANSFER,
+                            mem_barrier_out_stages,
+                            0,
+                            &[br::MemoryBarrier::new(
+                                br::AccessFlags::TRANSFER.write,
+                                mem_barrier_out,
+                            )],
+                            &[],
+                            &[],
+                        );
                     }
 
                     rec.end().expect("update_cb.end");
