@@ -10,9 +10,9 @@ public struct CameraParameters {
 }
 
 [vk::binding(0, 0)]
-public ConstantBuffer<ObjectParameters> objectParameters;
-[vk::binding(1, 0)]
 public ConstantBuffer<CameraParameters> cameraParameters;
+[vk::binding(0, 1)]
+public ConstantBuffer<ObjectParameters> objectParameters;
 
 public struct VertexShaderContext {
   public func objectToClipSpace(float4 inObjectSpace)->float4 {

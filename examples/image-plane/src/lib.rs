@@ -10,7 +10,8 @@ use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates, align
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_memory_manager::MemoryManager;
 use peridot_runtime_asset_manager::{
-    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, TypedAssetResourceHandle,
+    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeShaderMaterialVkDescriptorSlot,
+    TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -160,6 +161,17 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let shader_ref = runtime_asset_manager
         .get_typed(&mat_ref.shader)
         .expect("invalid ref");
+    let mut shader_material_descriptor_pools = shader_ref
+        .material_vk_descriptor_slots_per_set_index
+        .iter()
+        .map(|(&set, bindings)| {
+            MaterialDescriptorPool::new(
+                e.graphics(),
+                shader_ref.descriptor_set_layouts[set as usize].native_ptr(),
+                bindings,
+            )
+        })
+        .collect::<Vec<_>>();
 
     let pl = br::PipelineLayoutObject::new(
         e.graphics().device().clone(),
@@ -275,6 +287,9 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             )
             .expect("alloc material uniform staging buffer"),
     );
+    let material_descriptor_set = shader_material_descriptor_pools[0]
+        .try_alloc(e.graphics())
+        .expect("descriptor pool starving");
 
     // TODO: split material property setting
     material_uniform_staging_buffer
@@ -342,7 +357,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             ));
         }
         shader_ref.write_descriptor_sets(
-            &descriptors,
+            &[descriptors[0], descriptors[1], material_descriptor_set],
             &material_uniform_buffer.0,
             material_uniform_buffer.offset(),
             &mut descriptor_writes,
@@ -364,7 +379,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 br::ImageLayout::ShaderReadOnlyOpt,
             )
             .with_sampler(&smp),
-            &descriptors,
+            &[descriptors[0], descriptors[1], material_descriptor_set],
             &mut descriptor_writes,
         );
 
@@ -393,7 +408,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .after_of(BindGraphicsDescriptorSets::with_offset(
             &pl,
             0,
-            descriptors.clone(),
+            [descriptors[0], descriptors[1], material_descriptor_set],
             &[0u32, 0u32],
         ));
     let color_renders = BindGraphicsPipeline(&gp).then(render_image_plane);
@@ -809,6 +824,88 @@ impl ObjectUniformBufferPage {
 
         self.top_free_slot += 1;
         (self.top_free_slot - 1) * size_of::<ObjectParameters>()
+    }
+}
+
+pub struct MaterialDescriptorPool {
+    pub set_layout_ext: br::vk::VkDescriptorSetLayout,
+    pub pool: br::vk::VkDescriptorPool,
+    pub used: u32,
+}
+impl MaterialDescriptorPool {
+    const MAX_SETS_PER_PAGE: u32 = 16;
+
+    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
+        unsafe {
+            br::vkfn_wrapper::destroy_descriptor_pool(
+                gfx.device().as_transparent_ref(),
+                br::VkHandleRefMut::dangling(self.pool),
+                None,
+            );
+        }
+    }
+
+    pub fn new(
+        gfx: &peridot::Graphics,
+        set_layout_ext: br::vk::VkDescriptorSetLayout,
+        bindings: &[RuntimeShaderMaterialVkDescriptorSlot],
+    ) -> Self {
+        let mut combined_image_sampler_size = 0;
+        let mut uniform_buffer_size = 0;
+        for b in bindings {
+            match *b {
+                RuntimeShaderMaterialVkDescriptorSlot::CombinedImageSampler { count, .. } => {
+                    combined_image_sampler_size += count;
+                }
+                RuntimeShaderMaterialVkDescriptorSlot::UniformBuffer { count, .. } => {
+                    uniform_buffer_size += count;
+                }
+            }
+        }
+
+        let pool = br::DescriptorPoolObject::new(
+            gfx.device().clone(),
+            &br::DescriptorPoolCreateInfo::new(
+                Self::MAX_SETS_PER_PAGE,
+                &[
+                    br::DescriptorType::CombinedImageSampler
+                        .make_size(combined_image_sampler_size * Self::MAX_SETS_PER_PAGE),
+                    br::DescriptorType::UniformBuffer
+                        .make_size(uniform_buffer_size * Self::MAX_SETS_PER_PAGE),
+                ],
+            ),
+        )
+        .expect("pool.create");
+
+        Self {
+            set_layout_ext,
+            pool: pool.unmanage().0,
+            used: 0,
+        }
+    }
+
+    pub fn try_alloc(&mut self, gfx: &peridot::Graphics) -> Option<br::DescriptorSet> {
+        if self.used >= Self::MAX_SETS_PER_PAGE {
+            return None;
+        }
+
+        let mut set = [core::mem::MaybeUninit::uninit()];
+        unsafe {
+            br::vkfn_wrapper::allocate_descriptor_sets(
+                gfx.device().as_transparent_ref(),
+                &br::vk::VkDescriptorSetAllocateInfo {
+                    sType: <br::vk::VkDescriptorSetAllocateInfo as br::TypedVulkanStructure>::TYPE,
+                    pNext: core::ptr::null(),
+                    descriptorPool: self.pool,
+                    descriptorSetCount: 1,
+                    pSetLayouts: &self.set_layout_ext,
+                },
+                &mut set,
+            )
+            .expect("descriptor_set.alloc");
+        }
+
+        Some(unsafe { set[0].assume_init() })
     }
 }
 

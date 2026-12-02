@@ -271,19 +271,27 @@ pub struct AssetDescriptorSlotFieldVk {
 
 #[derive(Debug)]
 pub enum AssetInputVariableLayoutVk {
-    CombinedImageSampler,
+    CombinedImageSampler {
+        is_material_property: bool,
+    },
     UniformBuffer {
+        is_material_property: bool,
         fields: Vec<AssetDescriptorSlotFieldVk>,
     },
 }
 impl AssetInputVariableLayoutVk {
     fn write(&self, w: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
-        match self {
-            Self::CombinedImageSampler => {
-                w.write_all(&[0])?;
+        match *self {
+            Self::CombinedImageSampler {
+                is_material_property,
+            } => {
+                w.write_all(&[0 | if is_material_property { 0x80u8 } else { 0x00 }])?;
             }
-            Self::UniformBuffer { fields } => {
-                w.write_all(&[128])?;
+            Self::UniformBuffer {
+                ref fields,
+                is_material_property,
+            } => {
+                w.write_all(&[64 | if is_material_property { 0x80u8 } else { 0x00 }])?;
                 VariableULong(fields.len() as _).write(w)?;
                 let mut fields = fields.iter().collect::<Vec<_>>();
                 fields.sort_by_key(|v| v.offset);
@@ -305,9 +313,12 @@ impl AssetInputVariableLayoutVk {
     fn read(r: &mut (impl BufRead + ?Sized), is_native_endian: bool) -> std::io::Result<Self> {
         let mut discriminant = [0u8];
         r.read_exact(&mut discriminant)?;
-        match discriminant[0] {
-            0 => Ok(Self::CombinedImageSampler),
-            128 => {
+        let is_material_property = discriminant[0] & 0x80 != 0;
+        match discriminant[0] & 0x7f {
+            0 => Ok(Self::CombinedImageSampler {
+                is_material_property,
+            }),
+            64 => {
                 let field_count = VariableULong::read(r)?.0 as usize;
                 let mut fields = Vec::with_capacity(field_count);
                 for _ in 0..field_count {
@@ -331,7 +342,10 @@ impl AssetInputVariableLayoutVk {
                     });
                 }
 
-                Ok(Self::UniformBuffer { fields })
+                Ok(Self::UniformBuffer {
+                    fields,
+                    is_material_property,
+                })
             }
             v => unreachable!("invalid discriminant byte: {v}"),
         }

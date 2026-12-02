@@ -1,6 +1,13 @@
-use std::{collections::HashMap, ffi::CString, num::NonZeroUsize};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::CString,
+    num::NonZeroUsize,
+};
 
-use bedrock::{self as br, ImageChild, ShaderModule, TypedVulkanStructure};
+use bedrock::{
+    self as br, ImageChild, ShaderModule, TypedVulkanStructure,
+    vk::VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+};
 use ktx::Texture;
 use peridot::FromAssetBlob;
 use peridot_image::StdTexture2DAsset;
@@ -857,6 +864,12 @@ impl AssetResourceType for peridot_mesh::AssetCore {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RuntimeShaderMaterialVkDescriptorSlot {
+    UniformBuffer { binding: u32, count: u32 },
+    CombinedImageSampler { binding: u32, count: u32 },
+}
+
 pub struct RuntimeShader {
     pub asset: peridot_shader::asset::AssetVk,
     pub module: br::ShaderModuleObject<peridot::VulkanGfx>,
@@ -864,6 +877,8 @@ pub struct RuntimeShader {
     pub material_uniform_buffer_range_by_descriptor:
         HashMap<peridot_shader::asset::AssetDescriptorPointer, core::range::Range<br::DeviceSize>>,
     pub material_uniform_buffer_size: br::DeviceSize,
+    pub material_vk_descriptor_slots_per_set_index:
+        HashMap<u32, Vec<RuntimeShaderMaterialVkDescriptorSlot>>,
     pub descriptor_set_layouts: Box<[br::DescriptorSetLayoutObject<peridot::VulkanGfx>]>,
     pub descriptor_pool_size_per_set: Box<[RuntimeShaderDescriptorPoolSize]>,
 }
@@ -1112,6 +1127,7 @@ impl AssetResourceType for peridot_shader::asset::AssetCore {
             .unwrap_or(0);
         let mut descriptor_set_layouts = Vec::with_capacity((max_set_number + 1) as _);
         let mut descriptor_pool_size_per_set = Vec::with_capacity((max_set_number + 1) as _);
+        let mut material_vk_descriptor_slots_per_set_index = HashMap::new();
         for set in 0..=max_set_number {
             let mut pool_size = RuntimeShaderDescriptorPoolSize {
                 combined_image_sampler: 0,
@@ -1137,14 +1153,29 @@ impl AssetResourceType for peridot_shader::asset::AssetCore {
                     .input_variable_layout
                     .iter()
                     .filter(|(k, _)| k.set == set)
-                    .map(|(k, v)| match v {
-                        peridot_shader::asset::AssetInputVariableLayoutVk::CombinedImageSampler => {
+                    .map(|(k, v)| match *v {
+                        peridot_shader::asset::AssetInputVariableLayoutVk::CombinedImageSampler { is_material_property } => {
+                            if is_material_property {
+                                material_vk_descriptor_slots_per_set_index
+                                    .entry(k.set)
+                                    .or_insert_with(Vec::new)
+                                    .push(RuntimeShaderMaterialVkDescriptorSlot::CombinedImageSampler { binding: k.binding, count: 1 });
+                            }
+
                             pool_size.combined_image_sampler += 1;
                             br::DescriptorType::CombinedImageSampler.make_binding(k.binding, 1)
                         }
                         peridot_shader::asset::AssetInputVariableLayoutVk::UniformBuffer {
+                            is_material_property,
                             ..
                         } => {
+                            if is_material_property {
+                                material_vk_descriptor_slots_per_set_index
+                                    .entry(k.set)
+                                    .or_insert_with(Vec::new)
+                                    .push(RuntimeShaderMaterialVkDescriptorSlot::UniformBuffer { binding: k.binding, count: 1 });
+                            }
+
                             pool_size.uniform_buffer += 1;
                             br::DescriptorType::UniformBuffer.make_binding(k.binding, 1)
                         }
@@ -1168,6 +1199,7 @@ impl AssetResourceType for peridot_shader::asset::AssetCore {
             shader_stages_with_entry_point_name,
             material_uniform_buffer_range_by_descriptor,
             material_uniform_buffer_size: material_uniform_buffer_top as _,
+            material_vk_descriptor_slots_per_set_index,
             descriptor_set_layouts: descriptor_set_layouts.into_boxed_slice(),
             descriptor_pool_size_per_set: descriptor_pool_size_per_set.into_boxed_slice(),
         }))
