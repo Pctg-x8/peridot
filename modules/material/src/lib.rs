@@ -5,7 +5,7 @@ use std::{
 
 use bedrock as br;
 use peridot::{FromAssetBlob, LogicalAssetData};
-use peridot_math::{Vector2F32, Vector3F32, Vector4, Vector4F32};
+use peridot_math::{Matrix4, Matrix4F32, Vector2F32, Vector3F32, Vector4, Vector4F32};
 use peridot_serialization_utils::{PascalStr, PascalString, VariableULong};
 use peridot_types::AssetID;
 use vectored_io_helper::{
@@ -17,6 +17,7 @@ pub enum MaterialPropertySlot<ExternalAssetRef> {
     Float2(Vector2F32),
     Float3(Vector3F32),
     Float4(Vector4F32),
+    Float4x4(Matrix4F32),
     Texture2D(ExternalAssetRef),
 }
 impl MaterialPropertySlot<AssetID> {
@@ -44,6 +45,28 @@ impl MaterialPropertySlot<AssetID> {
                     mkioslice(&v.1),
                     mkioslice(&v.2),
                     mkioslice(&v.3),
+                ],
+            ),
+            Self::Float4x4(v) => write_vectored_all(
+                w,
+                &mut [
+                    IoSlice::new(&[0x04]),
+                    mkioslice(&v.0[0]),
+                    mkioslice(&v.0[1]),
+                    mkioslice(&v.0[2]),
+                    mkioslice(&v.0[3]),
+                    mkioslice(&v.1[0]),
+                    mkioslice(&v.1[1]),
+                    mkioslice(&v.1[2]),
+                    mkioslice(&v.1[3]),
+                    mkioslice(&v.2[0]),
+                    mkioslice(&v.2[1]),
+                    mkioslice(&v.2[2]),
+                    mkioslice(&v.2[3]),
+                    mkioslice(&v.3[0]),
+                    mkioslice(&v.3[1]),
+                    mkioslice(&v.3[2]),
+                    mkioslice(&v.3[3]),
                 ],
             ),
             Self::Texture2D(r) => {
@@ -127,6 +150,67 @@ impl MaterialPropertySlot<AssetID> {
                 }
 
                 Ok(Self::Float4(unsafe { f4.assume_init() }))
+            }
+            0x04 => {
+                let mut r0 = core::mem::MaybeUninit::<Vector4F32>::uninit();
+                let mut r1 = core::mem::MaybeUninit::<Vector4F32>::uninit();
+                let mut r2 = core::mem::MaybeUninit::<Vector4F32>::uninit();
+                let mut r3 = core::mem::MaybeUninit::<Vector4F32>::uninit();
+                read_vectored_all(
+                    r,
+                    &mut [
+                        mkioslicem_field!(r0, Vector4F32, 0),
+                        mkioslicem_field!(r0, Vector4F32, 1),
+                        mkioslicem_field!(r0, Vector4F32, 2),
+                        mkioslicem_field!(r0, Vector4F32, 3),
+                        mkioslicem_field!(r1, Vector4F32, 0),
+                        mkioslicem_field!(r1, Vector4F32, 1),
+                        mkioslicem_field!(r1, Vector4F32, 2),
+                        mkioslicem_field!(r1, Vector4F32, 3),
+                        mkioslicem_field!(r2, Vector4F32, 0),
+                        mkioslicem_field!(r2, Vector4F32, 1),
+                        mkioslicem_field!(r2, Vector4F32, 2),
+                        mkioslicem_field!(r2, Vector4F32, 3),
+                        mkioslicem_field!(r3, Vector4F32, 0),
+                        mkioslicem_field!(r3, Vector4F32, 1),
+                        mkioslicem_field!(r3, Vector4F32, 2),
+                        mkioslicem_field!(r3, Vector4F32, 3),
+                    ],
+                )?;
+
+                if swap_bytes {
+                    let r0 = unsafe { r0.assume_init_mut() };
+                    let r1 = unsafe { r1.assume_init_mut() };
+                    let r2 = unsafe { r2.assume_init_mut() };
+                    let r3 = unsafe { r3.assume_init_mut() };
+                    r0.0 = f32::from_bits(r0.0.to_bits().swap_bytes());
+                    r0.1 = f32::from_bits(r0.1.to_bits().swap_bytes());
+                    r0.2 = f32::from_bits(r0.2.to_bits().swap_bytes());
+                    r0.3 = f32::from_bits(r0.3.to_bits().swap_bytes());
+                    r1.0 = f32::from_bits(r1.0.to_bits().swap_bytes());
+                    r1.1 = f32::from_bits(r1.1.to_bits().swap_bytes());
+                    r1.2 = f32::from_bits(r1.2.to_bits().swap_bytes());
+                    r1.3 = f32::from_bits(r1.3.to_bits().swap_bytes());
+                    r2.0 = f32::from_bits(r2.0.to_bits().swap_bytes());
+                    r2.1 = f32::from_bits(r2.1.to_bits().swap_bytes());
+                    r2.2 = f32::from_bits(r2.2.to_bits().swap_bytes());
+                    r2.3 = f32::from_bits(r2.3.to_bits().swap_bytes());
+                    r3.0 = f32::from_bits(r3.0.to_bits().swap_bytes());
+                    r3.1 = f32::from_bits(r3.1.to_bits().swap_bytes());
+                    r3.2 = f32::from_bits(r3.2.to_bits().swap_bytes());
+                    r3.3 = f32::from_bits(r3.3.to_bits().swap_bytes());
+                }
+
+                let r0 = unsafe { r0.assume_init() };
+                let r1 = unsafe { r1.assume_init() };
+                let r2 = unsafe { r2.assume_init() };
+                let r3 = unsafe { r3.assume_init() };
+                Ok(Self::Float4x4(Matrix4(
+                    [r0.0, r0.1, r0.2, r0.3],
+                    [r1.0, r1.1, r1.2, r1.3],
+                    [r2.0, r2.1, r2.2, r2.3],
+                    [r3.0, r3.1, r3.2, r3.3],
+                )))
             }
             0x80 => {
                 let mut asset_id = core::mem::MaybeUninit::<AssetID>::uninit();

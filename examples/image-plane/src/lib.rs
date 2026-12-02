@@ -10,8 +10,8 @@ use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates, align
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_memory_manager::MemoryManager;
 use peridot_runtime_asset_manager::{
-    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeShaderMaterialVkDescriptorSlot,
-    TypedAssetResourceHandle,
+    AssetResourceHandle, RuntimeAssetManager, RuntimeMaterial, RuntimeMesh,
+    RuntimeShaderMaterialVkDescriptorSlot, RuntimeTexture2D, TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -60,7 +60,9 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut memory_manager = MemoryManager::new(e.graphics());
     let mut runtime_asset_manager = RuntimeAssetManager::new();
     let mut object_data_storage = ObjectDataStorage::new(e.graphics(), &mut memory_manager);
+    let mut material_descriptor_storage = MaterialDescriptorStorage::new();
     let mut staging_scratch_buffer = StagingScratchBuffer::new(e.graphics());
+    let mut descriptor_update_batcher = DescriptorUpdateBatcher::new();
 
     let plane_mesh = runtime_asset_manager.create(
         peridot::Primitive::uv_plane_centric_xy(1.0, 0.0),
@@ -71,6 +73,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .load::<peridot_material::MaterialAsset>("plane", e, &mut memory_manager)
         .expect("loading plane mat")
         .expect("missing plane mat");
+    let smp = br::SamplerObject::new(e.graphics().device().clone(), &br::SamplerCreateInfo::new())
+        .expect("Creating Sampler");
 
     let camera_object = object_data_storage.create_entity();
     object_data_storage.set_camera(
@@ -95,6 +99,15 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         Some(EntityRenderData {
             mesh: plane_mesh,
             material: mat,
+            material_property_block: MaterialPropertyBlock::new(
+                e.graphics(),
+                mat,
+                &runtime_asset_manager,
+                &mut memory_manager,
+                &mut material_descriptor_storage,
+                &mut staging_scratch_buffer,
+                &mut descriptor_update_batcher,
+            ),
             order_override: None,
         });
 
@@ -155,36 +168,42 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .collect::<Result<Vec<_>, _>>()
         .expect("Bind Framebuffer");
 
-    let smp = br::SamplerObject::new(e.graphics().device().clone(), &br::SamplerCreateInfo::new())
-        .expect("Creating Sampler");
+    let engine_parameters_descriptor_set_layout = br::DescriptorSetLayoutObject::new(
+        e.graphics().device().clone(),
+        &br::DescriptorSetLayoutCreateInfo::new(&[
+            br::DescriptorType::UniformBufferDynamic.make_binding(0, 1)
+        ]),
+    )
+    .expect("engine_parameters.descriptor_set_layout.create");
     let mat_ref = runtime_asset_manager.get_typed(&mat).expect("invalid ref");
     let shader_ref = runtime_asset_manager
         .get_typed(&mat_ref.shader)
         .expect("invalid ref");
-    let mut shader_material_descriptor_pools = shader_ref
-        .material_vk_descriptor_slots_per_set_index
-        .iter()
-        .map(|(&set, bindings)| {
-            MaterialDescriptorPool::new(
-                e.graphics(),
-                shader_ref.descriptor_set_layouts[set as usize].native_ptr(),
-                bindings,
-            )
-        })
-        .collect::<Vec<_>>();
+    assert_eq!(shader_ref.material_vk_descriptor_set_first_index, 2);
 
-    let pl = br::PipelineLayoutObject::new(
-        e.graphics().device().clone(),
-        &br::PipelineLayoutCreateInfo::new(
-            &shader_ref
-                .descriptor_set_layouts
-                .iter()
-                .map(|x| x.as_transparent_ref())
+    let pl =
+        br::PipelineLayoutObject::new(
+            e.graphics().device().clone(),
+            &br::PipelineLayoutCreateInfo::new(
+                &[
+                    engine_parameters_descriptor_set_layout.as_transparent_ref(),
+                    engine_parameters_descriptor_set_layout.as_transparent_ref(),
+                ]
+                .into_iter()
+                .chain(shader_ref.material_vk_descriptor_slots_per_set.iter().map(
+                    |bindings| unsafe {
+                        br::VkHandleRef::dangling(
+                            material_descriptor_storage
+                                .query_pool(bindings.clone(), e.graphics())
+                                .set_layout,
+                        )
+                    },
+                ))
                 .collect::<Vec<_>>(),
-            &[],
-        ),
-    )
-    .expect("Create PipelineLayout");
+                &[],
+            ),
+        )
+        .expect("Create PipelineLayout");
 
     let plane_mesh_ref = runtime_asset_manager
         .get_typed(&plane_mesh)
@@ -224,164 +243,35 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .set_object_name(&gp, c"Main Pipeline")
         .expect("Failed to set pipeline name");
 
-    let mut descriptor_pool = br::DescriptorPoolObject::new(
+    let mut engine_params_descriptor_pool = br::DescriptorPoolObject::new(
         e.graphics().device().clone(),
         &br::DescriptorPoolCreateInfo::new(
-            shader_ref.descriptor_set_layouts.len() as _,
-            &[
-                br::DescriptorType::CombinedImageSampler.make_size(
-                    shader_ref
-                        .descriptor_pool_size_per_set
-                        .iter()
-                        .map(|x| x.combined_image_sampler)
-                        .sum::<u32>(),
-                ),
-                br::DescriptorType::UniformBuffer.make_size(
-                    shader_ref
-                        .descriptor_pool_size_per_set
-                        .iter()
-                        .map(|x| x.uniform_buffer)
-                        .sum::<u32>(),
-                ),
-                br::DescriptorType::UniformBufferDynamic.make_size(
-                    shader_ref
-                        .descriptor_pool_size_per_set
-                        .iter()
-                        .map(|x| x.uniform_buffer_dynamic)
-                        .sum::<u32>(),
-                ),
-            ],
+            2,
+            &[br::DescriptorType::UniformBufferDynamic.make_size(2)],
         ),
     )
     .expect("Create DescriptorPool");
-    let descriptors = descriptor_pool
-        .alloc(
-            &shader_ref
-                .descriptor_set_layouts
-                .iter()
-                .map(|x| x.as_transparent_ref())
-                .collect::<Vec<_>>(),
-        )
+    let [camera_params0, object_params0] = engine_params_descriptor_pool
+        .alloc_array(&[
+            engine_parameters_descriptor_set_layout.as_transparent_ref(),
+            engine_parameters_descriptor_set_layout.as_transparent_ref(),
+        ])
         .expect("Create main Descriptors");
-
-    // TODO: manage in material resource
-    let material_uniform_buffer = RangedBuffer::from(
-        memory_manager
-            .allocate_device_local_buffer(
-                e.graphics(),
-                br::BufferCreateInfo::new(
-                    shader_ref.material_uniform_buffer_size,
-                    br::BufferUsage::UNIFORM_BUFFER | br::BufferUsage::TRANSFER_DEST,
-                ),
-            )
-            .expect("alloc material uniform buffer"),
-    );
-    let mut material_uniform_staging_buffer = RangedBuffer::from(
-        memory_manager
-            .allocate_upload_buffer(
-                e.graphics(),
-                br::BufferCreateInfo::new(
-                    shader_ref.material_uniform_buffer_size,
-                    br::BufferUsage::TRANSFER_SRC,
-                ),
-            )
-            .expect("alloc material uniform staging buffer"),
-    );
-    let material_descriptor_set = shader_material_descriptor_pools[0]
-        .try_alloc(e.graphics())
-        .expect("descriptor pool starving");
-
-    // TODO: split material property setting
-    material_uniform_staging_buffer
-        .0
-        .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| unsafe {
-            let value_offset = shader_ref
-                .uniform_buffer_offset_for_material_property("materialProperties.colorTint")
-                .expect("no buffer offset for property?");
-
-            p.ptr().byte_add(value_offset as _).cast().write(
-                match mat_ref.properties.map["material-properties.color-tint"] {
-                    peridot_material::MaterialPropertySlot::Float4(v) => v,
-                    _ => panic!("invalid slot registered"),
-                },
-            )
-        })
-        .expect("Failed to write material uniform initial value");
-    let material_sync_awaiter = e
-        .submit_commands_async(|r| {
-            let [stg_in_barrier, stg_out_barrier] = material_uniform_staging_buffer
-                .make_ref()
-                .usage_barrier3_switching(BufferUsage::HOST_RW, BufferUsage::TRANSFER_SRC);
-
-            let in_barriers = PipelineBarrier::new()
-                .with_barriers([
-                    stg_in_barrier,
-                    material_uniform_buffer
-                        .make_ref()
-                        .usage_barrier(BufferUsage::UNUSED, BufferUsage::TRANSFER_DST),
-                ])
-                .by_region();
-            let out_barriers = PipelineBarrier::new()
-                .with_barriers([
-                    material_uniform_buffer
-                        .make_ref()
-                        .usage_barrier(BufferUsage::TRANSFER_DST, BufferUsage::VERTEX_UNIFORM),
-                    stg_out_barrier,
-                ])
-                .by_region();
-            let copies =
-                material_uniform_buffer.byref_mirror_from(&material_uniform_staging_buffer);
-
-            copies.between(in_barriers, out_barriers).execute(r)
-        })
-        .expect("Failed to submit material sync commands");
 
     {
         let mut descriptor_writes = Vec::with_capacity(3);
-        if let Some(dp) = shader_ref.asset.object_parameters_placement {
-            descriptor_writes.push(descriptors[dp.set as usize].binding_at(dp.binding).write(
-                br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
-                    br::VkHandleRef::from_raw_ref(
-                        &object_data_storage.object_uniform_buffer[0].buffer,
-                    ),
-                    0..ObjectUniformBufferPage::BYTE_LENGTH_PER_PAGE as _,
-                )]),
-            ));
-        }
-        if let Some(dp) = shader_ref.asset.camera_parameters_placement {
-            descriptor_writes.push(descriptors[dp.set as usize].binding_at(dp.binding).write(
-                br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
-                    &object_data_storage.camera_parameter_manager.pages[0].buffer,
-                    0..GraphicDeviceCameraParameterBufferPage::BYTE_LENGTH as _,
-                )]),
-            ));
-        }
-        shader_ref.write_descriptor_sets(
-            &[descriptors[0], descriptors[1], material_descriptor_set],
-            &material_uniform_buffer.0,
-            material_uniform_buffer.offset(),
-            &mut descriptor_writes,
-        );
-
-        // TODO: split material property setting
-        shader_ref.write_material_texture_property(
-            "materialProperties.tex",
-            br::DescriptorImageInfo::new(
-                &runtime_asset_manager
-                    .get_of::<peridot_runtime_asset_manager::RuntimeTexture2D>(
-                        match mat_ref.properties.map["material-properties.tex"] {
-                            peridot_material::MaterialPropertySlot::Texture2D(ref r) => r,
-                            _ => panic!("invalid slot registered"),
-                        },
-                    )
-                    .expect("invalid ref")
-                    .gfx_resource,
-                br::ImageLayout::ShaderReadOnlyOpt,
-            )
-            .with_sampler(&smp),
-            &[descriptors[0], descriptors[1], material_descriptor_set],
-            &mut descriptor_writes,
-        );
+        descriptor_writes.push(object_params0.binding_at(0).write(
+            br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
+                br::VkHandleRef::from_raw_ref(&object_data_storage.object_uniform_buffer[0].buffer),
+                0..ObjectUniformBufferPage::BYTE_LENGTH_PER_PAGE as _,
+            )]),
+        ));
+        descriptor_writes.push(camera_params0.binding_at(0).write(
+            br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
+                &object_data_storage.camera_parameter_manager.pages[0].buffer,
+                0..GraphicDeviceCameraParameterBufferPage::BYTE_LENGTH as _,
+            )]),
+        ));
 
         e.graphics()
             .device()
@@ -403,14 +293,26 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         vertex_count: plane_mesh_ref.vertex_count,
     };
 
-    let render_image_plane = plane_mesh
-        .draw(1)
-        .after_of(BindGraphicsDescriptorSets::with_offset(
+    let render_image_plane = plane_mesh.draw(1).after_of(
+        BindGraphicsDescriptorSets::with_offset(
             &pl,
             0,
-            [descriptors[0], descriptors[1], material_descriptor_set],
+            [camera_params0, object_params0],
             &[0u32, 0u32],
-        ));
+        )
+        .then(BindGraphicsDescriptorSets::with_offset(
+            &pl,
+            shader_ref.material_vk_descriptor_set_first_index,
+            object_data_storage
+                .get_render_data(plane_object)
+                .as_ref()
+                .expect("no render data?")
+                .material_property_block
+                .descriptor_sets
+                .clone(),
+            &[],
+        )),
+    );
     let color_renders = BindGraphicsPipeline(&gp).then(render_image_plane);
 
     let mut render_cb = CommandBundle::new(
@@ -419,38 +321,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         e.back_buffer_count(),
     )
     .expect("Alloc RenderCB");
-    #[allow(unused_variables)]
-    for (n, (mut cb, fb)) in render_cb.iter_mut().zip(&framebuffers).enumerate() {
-        #[cfg(feature = "debug")]
-        e.graphics()
-            .device()
-            .set_object_name(
-                &cb,
-                &std::ffi::CString::new(format!("Primary Render Commands #{n}"))
-                    .expect("invalid sequence?"),
-            )
-            .expect("Failed to set render cb name");
+    let mut render_cb_valid = false;
 
-        let begin_main_rp = BeginRenderPass::new(
-            &renderpass,
-            fb,
-            br::Extent2D::from(screen_size).into_rect(br::vk::VkOffset2D::ZERO),
-            br::SubpassContents::Inline,
-        )
-        .with_clear_values(vec![br::ClearValue::color([0.0; 4])]);
-
-        (&color_renders)
-            .between(begin_main_rp, EndRenderPass)
-            .execute_and_finish(unsafe {
-                cb.begin(&br::CommandBufferBeginInfo::new())
-                    .expect("Failed to begin command recording")
-            })
-            .expect("Failed to record render commands");
-    }
-
-    material_sync_awaiter
-        .await
-        .expect("Failed to sync material params");
     bgm.write().play();
     e.start_frame_drain();
 
@@ -543,8 +415,51 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 let sync_req = object_data_storage
                     .sync_graphic_device_data(&mut staging_scratch_buffer, &runtime_asset_manager);
 
+                if descriptor_update_batcher.write_queued > 0 {
+                    let mut writes = Vec::with_capacity(descriptor_update_batcher.write_queued);
+                    if let Some(rd) = object_data_storage.get_render_data(plane_object).as_ref() {
+                        rd.material_property_block.store_actual_descriptor_updates(
+                            writes.spare_capacity_mut(),
+                            &runtime_asset_manager,
+                            &smp,
+                        );
+                    }
+
+                    if render_cb_valid {
+                        // invalidate render commands due to descriptor update
+                        // TODO: support update-after-bind flag?
+                        unsafe {
+                            render_cb.reset().expect("render_cb.reset");
+                        }
+                        render_cb_valid = false;
+                    }
+
+                    unsafe {
+                        writes.set_len(descriptor_update_batcher.write_queued);
+                    }
+                    e.graphics().device().update_descriptor_sets(&writes, &[]);
+
+                    descriptor_update_batcher.clear();
+                    if let Some(rd) = object_data_storage
+                        .get_render_data_mut(plane_object)
+                        .as_mut()
+                    {
+                        rd.material_property_block
+                            .dirty_tex2d_property_write_batch_offset
+                            .clear();
+                    }
+                }
+
                 let should_update = !sync_req.object_uniform_copies.is_empty()
-                    || !sync_req.camera_uniform_copies.is_empty();
+                    || !sync_req.camera_uniform_copies.is_empty()
+                    || object_data_storage
+                        .get_render_data(plane_object)
+                        .as_ref()
+                        .is_some_and(|x| {
+                            !x.material_property_block
+                                .dirty_uniform_property_staging_offset
+                                .is_empty()
+                        });
                 if should_update {
                     unsafe {
                         update_cb.reset().expect("update_cb.reset");
@@ -599,6 +514,34 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
                         mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER;
                     }
+                    if let Some(rd) = object_data_storage
+                        .get_render_data_mut(plane_object)
+                        .as_mut()
+                        && !rd
+                            .material_property_block
+                            .dirty_uniform_property_staging_offset
+                            .is_empty()
+                    {
+                        rec = rec.copy_buffer(
+                            br::VkHandleRef::from_raw_ref(&staging_scratch_buffer.pages[0].buffer),
+                            &rd.material_property_block.uniform_buffer,
+                            &rd.material_property_block
+                                .dirty_uniform_property_staging_offset
+                                .drain()
+                                .map(|(_, (so, r#do, size))| {
+                                    br::BufferCopy(br::vk::VkBufferCopy {
+                                        srcOffset: so as _,
+                                        dstOffset: r#do as _,
+                                        size: size as _,
+                                    })
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+
+                        mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
+                        mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER
+                            | br::PipelineStageFlags::FRAGMENT_SHADER;
+                    }
 
                     if mem_barrier_out != 0 {
                         // needs out barriers
@@ -618,6 +561,39 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     rec.end().expect("update_cb.end");
                 }
                 staging_scratch_buffer.clear();
+
+                if !render_cb_valid {
+                    #[allow(unused_variables)]
+                    for (n, (mut cb, fb)) in render_cb.iter_mut().zip(&framebuffers).enumerate() {
+                        #[cfg(feature = "debug")]
+                        e.graphics()
+                            .device()
+                            .set_object_name(
+                                &cb,
+                                &std::ffi::CString::new(format!("Primary Render Commands #{n}"))
+                                    .expect("invalid sequence?"),
+                            )
+                            .expect("Failed to set render cb name");
+
+                        let begin_main_rp = BeginRenderPass::new(
+                            &renderpass,
+                            fb,
+                            br::Extent2D::from(screen_size).into_rect(br::vk::VkOffset2D::ZERO),
+                            br::SubpassContents::Inline,
+                        )
+                        .with_clear_values(vec![br::ClearValue::color([0.0; 4])]);
+
+                        (&color_renders)
+                            .between(begin_main_rp, EndRenderPass)
+                            .execute_and_finish(unsafe {
+                                cb.begin(&br::CommandBufferBeginInfo::new())
+                                    .expect("Failed to begin command recording")
+                            })
+                            .expect("Failed to record render commands");
+                    }
+
+                    render_cb_valid = true;
+                }
 
                 let update_batch = if should_update {
                     let mut batch = peridot::SubmissionBatchBuilder::new();
@@ -705,6 +681,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     unsafe {
         e.graphics_device().wait().expect("Failed to wait for work");
         staging_scratch_buffer.drop(e.graphics());
+        material_descriptor_storage.drop(e.graphics());
         object_data_storage.drop(e.graphics());
     }
 }
@@ -740,6 +717,7 @@ pub struct TransformHandle(NonZeroUsize);
 pub struct EntityRenderData {
     pub mesh: TypedAssetResourceHandle<RuntimeMesh>,
     pub material: TypedAssetResourceHandle<RuntimeMaterial>,
+    pub material_property_block: MaterialPropertyBlock,
     pub order_override: Option<i32>,
 }
 
@@ -827,8 +805,38 @@ impl ObjectUniformBufferPage {
     }
 }
 
+pub struct MaterialDescriptorStorage {
+    pub pool_by_bindings:
+        HashMap<Vec<RuntimeShaderMaterialVkDescriptorSlot>, MaterialDescriptorPool>,
+}
+impl MaterialDescriptorStorage {
+    pub unsafe fn drop(mut self, gfx: &peridot::Graphics) {
+        for (_, v) in self.pool_by_bindings.drain() {
+            unsafe {
+                v.drop(gfx);
+            }
+        }
+    }
+
+    pub fn new() -> Self {
+        Self {
+            pool_by_bindings: HashMap::new(),
+        }
+    }
+
+    pub fn query_pool(
+        &mut self,
+        bindings: Vec<RuntimeShaderMaterialVkDescriptorSlot>,
+        gfx: &peridot::Graphics,
+    ) -> &mut MaterialDescriptorPool {
+        self.pool_by_bindings
+            .entry(bindings)
+            .or_insert_with_key(|k| MaterialDescriptorPool::new(gfx, k))
+    }
+}
+
 pub struct MaterialDescriptorPool {
-    pub set_layout_ext: br::vk::VkDescriptorSetLayout,
+    pub set_layout: br::vk::VkDescriptorSetLayout,
     pub pool: br::vk::VkDescriptorPool,
     pub used: u32,
 }
@@ -842,27 +850,42 @@ impl MaterialDescriptorPool {
                 br::VkHandleRefMut::dangling(self.pool),
                 None,
             );
+            br::vkfn_wrapper::destroy_descriptor_set_layout(
+                gfx.device().as_transparent_ref(),
+                br::VkHandleRefMut::dangling(self.set_layout),
+                None,
+            );
         }
     }
 
     pub fn new(
         gfx: &peridot::Graphics,
-        set_layout_ext: br::vk::VkDescriptorSetLayout,
         bindings: &[RuntimeShaderMaterialVkDescriptorSlot],
     ) -> Self {
+        let mut layout_bindings = Vec::with_capacity(bindings.len());
         let mut combined_image_sampler_size = 0;
         let mut uniform_buffer_size = 0;
         for b in bindings {
             match *b {
-                RuntimeShaderMaterialVkDescriptorSlot::CombinedImageSampler { count, .. } => {
+                RuntimeShaderMaterialVkDescriptorSlot::CombinedImageSampler { count, binding } => {
                     combined_image_sampler_size += count;
+                    layout_bindings.push(
+                        br::DescriptorType::CombinedImageSampler.make_binding(binding, count),
+                    );
                 }
-                RuntimeShaderMaterialVkDescriptorSlot::UniformBuffer { count, .. } => {
+                RuntimeShaderMaterialVkDescriptorSlot::UniformBuffer { count, binding } => {
                     uniform_buffer_size += count;
+                    layout_bindings
+                        .push(br::DescriptorType::UniformBuffer.make_binding(binding, count));
                 }
             }
         }
 
+        let set_layout = br::DescriptorSetLayoutObject::new(
+            gfx.device().clone(),
+            &br::DescriptorSetLayoutCreateInfo::new(&layout_bindings),
+        )
+        .expect("set_layout.create");
         let pool = br::DescriptorPoolObject::new(
             gfx.device().clone(),
             &br::DescriptorPoolCreateInfo::new(
@@ -878,7 +901,7 @@ impl MaterialDescriptorPool {
         .expect("pool.create");
 
         Self {
-            set_layout_ext,
+            set_layout: set_layout.unmanage().0,
             pool: pool.unmanage().0,
             used: 0,
         }
@@ -898,7 +921,7 @@ impl MaterialDescriptorPool {
                     pNext: core::ptr::null(),
                     descriptorPool: self.pool,
                     descriptorSetCount: 1,
-                    pSetLayouts: &self.set_layout_ext,
+                    pSetLayouts: &self.set_layout,
                 },
                 &mut set,
             )
@@ -906,6 +929,276 @@ impl MaterialDescriptorPool {
         }
 
         Some(unsafe { set[0].assume_init() })
+    }
+}
+
+pub struct DescriptorUpdateBatcher {
+    pub write_queued: usize,
+}
+impl DescriptorUpdateBatcher {
+    pub fn new() -> Self {
+        Self { write_queued: 0 }
+    }
+
+    pub fn clear(&mut self) {
+        self.write_queued = 0;
+    }
+
+    pub fn queue_write(&mut self) -> usize {
+        self.write_queued += 1;
+        self.write_queued - 1
+    }
+}
+
+pub struct MaterialPropertyBlock {
+    source_mat: TypedAssetResourceHandle<RuntimeMaterial>,
+    pub descriptor_sets: Vec<br::DescriptorSet>,
+    pub uniform_buffer: peridot_memory_manager::Buffer,
+    pub property_overrides:
+        HashMap<String, peridot_material::MaterialPropertySlot<AssetResourceHandle>>,
+    pub dirty_uniform_property_staging_offset: HashMap<String, (usize, br::DeviceSize, usize)>,
+    pub dirty_tex2d_property_write_batch_offset: HashMap<String, (usize, u32, u32)>,
+}
+impl MaterialPropertyBlock {
+    pub fn new(
+        gfx: &peridot::Graphics,
+        source_mat: TypedAssetResourceHandle<RuntimeMaterial>,
+        asset_mgr: &RuntimeAssetManager,
+        mm: &mut peridot_memory_manager::MemoryManager,
+        desc_storage: &mut MaterialDescriptorStorage,
+        staging_buffer: &mut StagingScratchBuffer,
+        descriptor_update_batcher: &mut DescriptorUpdateBatcher,
+    ) -> Self {
+        let source_mat_handle = source_mat;
+        let source_mat = asset_mgr.get_typed(&source_mat).expect("invalid mat ref");
+        let source_shader = asset_mgr
+            .get_typed(&source_mat.shader)
+            .expect("invalid shader ref");
+
+        let descriptor_sets = source_shader
+            .material_vk_descriptor_slots_per_set
+            .iter()
+            .map(|bindings| {
+                let dest_storage = desc_storage.query_pool(bindings.clone(), gfx);
+                dest_storage
+                    .try_alloc(gfx)
+                    .expect("descriptor pool starving")
+            })
+            .collect::<Vec<_>>();
+        let uniform_buffer = mm
+            .allocate_device_local_buffer(
+                gfx,
+                br::BufferCreateInfo::new(
+                    source_shader.material_uniform_buffer_size,
+                    br::BufferUsage::UNIFORM_BUFFER | br::BufferUsage::TRANSFER_DEST,
+                ),
+            )
+            .expect("material_property_block.uniform_buffer.alloc");
+
+        // TODO: batch ops
+        let mut descriptor_writes = Vec::new();
+        source_shader.write_material_descriptor_sets(
+            &descriptor_sets,
+            &uniform_buffer,
+            0,
+            &mut descriptor_writes,
+        );
+        gfx.device().update_descriptor_sets(&descriptor_writes, &[]);
+
+        // dirty all properties
+        let mut dirty_uniform_property_staging_offset = HashMap::new();
+        let mut dirty_tex2d_property_write_batch_offset = HashMap::new();
+        for p in source_shader.asset.material_properties.iter() {
+            let mut material_property_name = String::with_capacity(p.name.len());
+            for c in p.name.chars() {
+                if c.is_ascii_uppercase() {
+                    material_property_name.push('-');
+                }
+
+                material_property_name.push(c.to_ascii_lowercase());
+            }
+
+            let Some(prop_value) = source_mat.properties.map.get(&material_property_name) else {
+                continue;
+            };
+
+            match p.r#type {
+                peridot_shader::asset::AssetInputVariableType::Float => match *prop_value {
+                    peridot_material::MaterialPropertySlot::Float(v) => {
+                        dirty_uniform_property_staging_offset.insert(
+                            material_property_name.clone(),
+                            (
+                                staging_buffer.push_data(v),
+                                source_shader.material_uniform_buffer_range_by_descriptor
+                                    [&p.descriptor]
+                                    .start
+                                    + p.offset as br::DeviceSize,
+                                size_of_val(&v),
+                            ),
+                        );
+                    }
+                    _ => {
+                        tracing::error!(
+                            name = p.name,
+                            "incompatible material property slot with shader"
+                        );
+                    }
+                },
+                peridot_shader::asset::AssetInputVariableType::Float2 => match *prop_value {
+                    peridot_material::MaterialPropertySlot::Float2(v) => {
+                        dirty_uniform_property_staging_offset.insert(
+                            material_property_name.clone(),
+                            (
+                                staging_buffer.push_data(v),
+                                source_shader.material_uniform_buffer_range_by_descriptor
+                                    [&p.descriptor]
+                                    .start
+                                    + p.offset as br::DeviceSize,
+                                size_of_val(&v),
+                            ),
+                        );
+                    }
+                    _ => {
+                        tracing::error!(
+                            name = p.name,
+                            "incompatible material property slot with shader"
+                        );
+                    }
+                },
+                peridot_shader::asset::AssetInputVariableType::Float3 => match *prop_value {
+                    peridot_material::MaterialPropertySlot::Float3(v) => {
+                        dirty_uniform_property_staging_offset.insert(
+                            material_property_name.clone(),
+                            (
+                                staging_buffer.push_data(v),
+                                source_shader.material_uniform_buffer_range_by_descriptor
+                                    [&p.descriptor]
+                                    .start
+                                    + p.offset as br::DeviceSize,
+                                size_of_val(&v),
+                            ),
+                        );
+                    }
+                    _ => {
+                        tracing::error!(
+                            name = p.name,
+                            "incompatible material property slot with shader"
+                        );
+                    }
+                },
+                peridot_shader::asset::AssetInputVariableType::Float4 => match *prop_value {
+                    peridot_material::MaterialPropertySlot::Float4(v) => {
+                        dirty_uniform_property_staging_offset.insert(
+                            material_property_name.clone(),
+                            (
+                                staging_buffer.push_data(v),
+                                source_shader.material_uniform_buffer_range_by_descriptor
+                                    [&p.descriptor]
+                                    .start
+                                    + p.offset as br::DeviceSize,
+                                size_of_val(&v),
+                            ),
+                        );
+                    }
+                    _ => {
+                        tracing::error!(
+                            name = p.name,
+                            "incompatible material property slot with shader"
+                        );
+                    }
+                },
+                peridot_shader::asset::AssetInputVariableType::Float4x4 => match prop_value {
+                    peridot_material::MaterialPropertySlot::Float4x4(v) => {
+                        let size = size_of_val(v);
+
+                        dirty_uniform_property_staging_offset.insert(
+                            material_property_name.clone(),
+                            (
+                                staging_buffer.push_data(v.clone()),
+                                source_shader.material_uniform_buffer_range_by_descriptor
+                                    [&p.descriptor]
+                                    .start
+                                    + p.offset as br::DeviceSize,
+                                size,
+                            ),
+                        );
+                    }
+                    _ => {
+                        tracing::error!(
+                            name = p.name,
+                            "incompatible material property slot with shader"
+                        );
+                    }
+                },
+                peridot_shader::asset::AssetInputVariableType::Texture2D => match prop_value {
+                    peridot_material::MaterialPropertySlot::Texture2D(_) => {
+                        dirty_tex2d_property_write_batch_offset.insert(
+                            material_property_name.clone(),
+                            (
+                                descriptor_update_batcher.queue_write(),
+                                p.descriptor.set
+                                    - source_shader.material_vk_descriptor_set_first_index,
+                                p.descriptor.binding,
+                            ),
+                        );
+                    }
+                    _ => {
+                        tracing::error!(
+                            name = p.name,
+                            "incompatible material property slot with shader"
+                        );
+                    }
+                },
+            }
+        }
+
+        Self {
+            source_mat: source_mat_handle,
+            descriptor_sets,
+            uniform_buffer,
+            property_overrides: HashMap::new(),
+            dirty_uniform_property_staging_offset,
+            dirty_tex2d_property_write_batch_offset,
+        }
+    }
+
+    pub fn store_actual_descriptor_updates<'d>(
+        &'d self,
+        write_set: &mut [core::mem::MaybeUninit<br::DescriptorSetWriteInfo<'d>>],
+        asset_mgr: &'d RuntimeAssetManager,
+        sampler: &'d (impl br::VkHandle<Handle = br::vk::VkSampler> + ?Sized),
+    ) {
+        let source_mat = asset_mgr
+            .get_typed(&self.source_mat)
+            .expect("invalid mat ref");
+
+        for (n, &(o, set, binding)) in self.dirty_tex2d_property_write_batch_offset.iter() {
+            match self
+                .property_overrides
+                .get(n)
+                .unwrap_or_else(|| &source_mat.properties.map[n])
+            {
+                peridot_material::MaterialPropertySlot::Texture2D(r) => {
+                    write_set[o].write(
+                        self.descriptor_sets[set as usize]
+                            .binding_at(binding)
+                            .write(br::DescriptorContents::CombinedImageSampler(vec![
+                                br::DescriptorImageInfo::new(
+                                    &asset_mgr
+                                        .get_of::<RuntimeTexture2D>(r)
+                                        .expect("invalid tex ref")
+                                        .gfx_resource,
+                                    br::ImageLayout::ShaderReadOnlyOpt,
+                                )
+                                .with_sampler(sampler),
+                            ])),
+                    );
+                }
+                _ => {
+                    tracing::error!(name = n, "incompatible material property slot with shader");
+                }
+            }
+        }
     }
 }
 
@@ -982,6 +1275,14 @@ impl ObjectDataStorage {
 
         self.dirty_transform_handles.insert(t);
         &mut self.transforms[t.0.get() - 1]
+    }
+
+    pub fn get_render_data(&self, entity: EntityHandle) -> &Option<EntityRenderData> {
+        &self.entities[entity.0.get() - 1].render_data
+    }
+
+    pub fn get_render_data_mut(&mut self, entity: EntityHandle) -> &mut Option<EntityRenderData> {
+        &mut self.entities[entity.0.get() - 1].render_data
     }
 
     pub fn modify_render_data(
