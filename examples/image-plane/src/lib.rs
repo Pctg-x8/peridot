@@ -19,8 +19,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use peridot_command_object::{
-    BeginRenderPass, BindGraphicsDescriptorSets, BindGraphicsPipeline, BufferUsage, EndRenderPass,
-    GraphicsCommand, GraphicsCommandCombiner, PipelineBarrier, RangedBuffer, StandardMesh,
+    BeginRenderPass, BindGraphicsDescriptorSets, BindGraphicsPipeline, EndRenderPass,
+    GraphicsCommand, GraphicsCommandCombiner, RangedBuffer, StandardMesh,
 };
 
 struct LocalImageView {
@@ -417,12 +417,17 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
                 if descriptor_update_batcher.write_queued > 0 {
                     let mut writes = Vec::with_capacity(descriptor_update_batcher.write_queued);
-                    if let Some(rd) = object_data_storage.get_render_data(plane_object).as_ref() {
-                        rd.material_property_block.store_actual_descriptor_updates(
-                            writes.spare_capacity_mut(),
-                            &runtime_asset_manager,
-                            &smp,
-                        );
+                    for &e in sync_req.descriptor_update_required_entities.iter() {
+                        object_data_storage
+                            .get_render_data(e)
+                            .as_ref()
+                            .expect("no render data?")
+                            .material_property_block
+                            .store_actual_descriptor_updates(
+                                writes.spare_capacity_mut(),
+                                &runtime_asset_manager,
+                                &smp,
+                            );
                     }
 
                     if render_cb_valid {
@@ -440,11 +445,12 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     e.graphics().device().update_descriptor_sets(&writes, &[]);
 
                     descriptor_update_batcher.clear();
-                    if let Some(rd) = object_data_storage
-                        .get_render_data_mut(plane_object)
-                        .as_mut()
-                    {
-                        rd.material_property_block
+                    for e in sync_req.descriptor_update_required_entities {
+                        object_data_storage
+                            .get_render_data_mut(e)
+                            .as_mut()
+                            .expect("no render data?")
+                            .material_property_block
                             .dirty_tex2d_property_write_batch_offset
                             .clear();
                     }
@@ -452,14 +458,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
                 let should_update = !sync_req.object_uniform_copies.is_empty()
                     || !sync_req.camera_uniform_copies.is_empty()
-                    || object_data_storage
-                        .get_render_data(plane_object)
-                        .as_ref()
-                        .is_some_and(|x| {
-                            !x.material_property_block
-                                .dirty_uniform_property_staging_offset
-                                .is_empty()
-                        });
+                    || !sync_req.entity_render_data_uniform_copies.is_empty();
                 if should_update {
                     unsafe {
                         update_cb.reset().expect("update_cb.reset");
@@ -514,21 +513,17 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
                         mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER;
                     }
-                    if let Some(rd) = object_data_storage
-                        .get_render_data_mut(plane_object)
-                        .as_mut()
-                        && !rd
-                            .material_property_block
-                            .dirty_uniform_property_staging_offset
-                            .is_empty()
-                    {
+                    for (e, cs) in sync_req.entity_render_data_uniform_copies {
+                        let rd = object_data_storage
+                            .get_render_data(e)
+                            .as_ref()
+                            .expect("no render data");
+
                         rec = rec.copy_buffer(
                             br::VkHandleRef::from_raw_ref(&staging_scratch_buffer.pages[0].buffer),
                             &rd.material_property_block.uniform_buffer,
-                            &rd.material_property_block
-                                .dirty_uniform_property_staging_offset
-                                .drain()
-                                .map(|(_, (so, r#do, size))| {
+                            &cs.into_iter()
+                                .map(|(so, r#do, size)| {
                                     br::BufferCopy(br::vk::VkBufferCopy {
                                         srcOffset: so as _,
                                         dstOffset: r#do as _,
@@ -1351,6 +1346,8 @@ impl ObjectDataStorage {
         let mut extreq = SyncGraphicDeviceData {
             object_uniform_copies: Vec::new(),
             camera_uniform_copies: Vec::new(),
+            entity_render_data_uniform_copies: Vec::new(),
+            descriptor_update_required_entities: Vec::new(),
         };
 
         // TODO: 親子関係を洗い出して、親から処理する必要がある
@@ -1473,6 +1470,34 @@ impl ObjectDataStorage {
                     }
                 }
             }
+
+            let render_data_uniform_copies = self.entities[e.0.get() - 1]
+                .render_data
+                .iter_mut()
+                .flat_map(|rd| {
+                    rd.material_property_block
+                        .dirty_uniform_property_staging_offset
+                        .drain()
+                        .map(|(_, (so, r#do, size))| (so, r#do, size))
+                })
+                .collect::<Vec<_>>();
+            if !render_data_uniform_copies.is_empty() {
+                extreq
+                    .entity_render_data_uniform_copies
+                    .push((e, render_data_uniform_copies));
+            }
+
+            if self.entities[e.0.get() - 1]
+                .render_data
+                .as_ref()
+                .is_some_and(|x| {
+                    !x.material_property_block
+                        .dirty_tex2d_property_write_batch_offset
+                        .is_empty()
+                })
+            {
+                extreq.descriptor_update_required_entities.push(e);
+            }
         }
 
         if core::mem::replace(&mut self.dirty_ordered_render_entities, false) {
@@ -1489,6 +1514,8 @@ impl ObjectDataStorage {
 pub struct SyncGraphicDeviceData {
     pub object_uniform_copies: Vec<(usize, usize, usize)>,
     pub camera_uniform_copies: Vec<(usize, usize)>,
+    pub entity_render_data_uniform_copies: Vec<(EntityHandle, Vec<(usize, br::DeviceSize, usize)>)>,
+    pub descriptor_update_required_entities: Vec<EntityHandle>,
 }
 
 pub struct GraphicDeviceCameraParameterBufferPage {
