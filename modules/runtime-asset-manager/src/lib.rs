@@ -111,7 +111,7 @@ pub enum GetResourceError {
 }
 
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssetResourceHandle(NonZeroUsize);
 impl AssetResourceHandle {
     const fn to_array_index(self) -> usize {
@@ -124,7 +124,6 @@ impl AssetResourceHandle {
 }
 
 #[repr(transparent)]
-#[derive(Debug, PartialEq, Eq)]
 pub struct TypedAssetResourceHandle<T: RuntimeResource>(
     AssetResourceHandle,
     core::marker::PhantomData<T>,
@@ -136,6 +135,29 @@ impl<T: RuntimeResource> Clone for TypedAssetResourceHandle<T> {
     }
 }
 impl<T: RuntimeResource> Copy for TypedAssetResourceHandle<T> {}
+impl<T: RuntimeResource> core::fmt::Debug for TypedAssetResourceHandle<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(&format!(
+            "TypedAssetResourceHandle<{}>",
+            core::any::type_name::<T>()
+        ))
+        .field(&self.0)
+        .finish()
+    }
+}
+impl<T: RuntimeResource> core::cmp::PartialEq for TypedAssetResourceHandle<T> {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl<T: RuntimeResource> core::cmp::Eq for TypedAssetResourceHandle<T> {}
+impl<T: RuntimeResource> core::hash::Hash for TypedAssetResourceHandle<T> {
+    #[inline(always)]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state)
+    }
+}
 impl<T: RuntimeResource> TypedAssetResourceHandle<T> {
     #[inline(always)]
     pub const fn into_untyped(self) -> AssetResourceHandle {
