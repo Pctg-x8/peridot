@@ -1169,61 +1169,6 @@ impl VulkanGfxGraphicsPipelineStore {
     }
 }
 
-fn create_pipeline(
-    gfx: &peridot::Graphics,
-    shader_pipeline_layout_storage: &mut PipelineLayoutStorage,
-    asset_mgr: &RuntimeAssetManager,
-    material_descriptor_storage: &mut MaterialDescriptorStorage,
-    engine_parameters_descriptor_set_layout: &(
-         impl br::VkHandle<Handle = br::vk::VkDescriptorSetLayout> + ?Sized
-     ),
-    subpass: br::SubpassRef<PeridotVulkanGfxNativeRenderPass>,
-    rendered_mesh: &RuntimeMesh,
-    material: &RuntimeMaterial,
-    shader: &RuntimeShader,
-    camera: &CameraData,
-) -> br::PipelineObject<peridot::VulkanGfx> {
-    let pl = shader_pipeline_layout_storage.query(
-        material.shader,
-        gfx,
-        engine_parameters_descriptor_set_layout,
-        asset_mgr,
-        material_descriptor_storage,
-    );
-
-    let pipeline_vertex_input_state = rendered_mesh.vk_pipeline_vertex_input_state(shader);
-    let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
-    let pipeline_input_assembly_state = rendered_mesh.vk_pipeline_input_assembly_state();
-
-    let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
-    let vp = [sc[0].make_viewport(0.0..1.0)];
-    let attachment_color_blend_states = (0..subpass.0.rt_count_per_subpass[subpass.1 as usize])
-        .map(|n| shader.pipeline_color_blend_attachment_state(n))
-        .collect::<Vec<_>>();
-    let pipeline_color_blend_state =
-        shader.pipeline_color_blend_state(&attachment_color_blend_states);
-
-    let [gp] = gfx
-        .device()
-        .new_graphics_pipeline_array(
-            &[br::GraphicsPipelineCreateInfo::new(
-                &pl,
-                subpass.0.object.subpass(subpass.1),
-                &shader.pipeline_shader_stages().collect::<Vec<_>>(),
-                &pipeline_vertex_input_state,
-                &pipeline_input_assembly_state,
-                &br::PipelineViewportStateCreateInfo::new_array(&vp, &sc),
-                &material.vk_pipeline_rasterization_state(),
-                &pipeline_color_blend_state,
-            )
-            .set_multisample_state(&br::PipelineMultisampleStateCreateInfo::new())],
-            None::<&br::PipelineCacheObject<peridot::DeviceObject>>,
-        )
-        .expect("Create GraphicsPipeline");
-
-    gp.clone_parent()
-}
-
 pub struct EntityData {
     pub graphic_device_uniform_offset: Option<usize>,
     pub transform: TransformHandle,
