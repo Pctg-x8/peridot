@@ -14,14 +14,11 @@ use peridot_runtime_asset_manager::{
     RuntimeShaderMaterialVkDescriptorSlot, RuntimeTexture2D, TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use peridot_command_object::{
-    BeginRenderPass, BindGraphicsDescriptorSets, BindGraphicsPipeline, EndRenderPass,
-    GraphicsCommand, GraphicsCommandCombiner, RangedBuffer, StandardMesh,
-};
+use peridot_command_object::{RangedBuffer, StandardMesh};
 
 struct LocalImageView {
     handle: br::vk::VkImageView,
@@ -65,6 +62,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut descriptor_update_batcher = DescriptorUpdateBatcher::new();
     let mut render_pass_store = VulkanGfxRenderPassStore::new();
     let mut shader_pipeline_layout_storage = PipelineLayoutStorage::new();
+    let mut pipeline_storage = VulkanGfxGraphicsPipelineStore::new();
 
     let plane_mesh = runtime_asset_manager.create(
         peridot::Primitive::uv_plane_centric_xy(1.0, 0.0),
@@ -187,12 +185,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         ]),
     )
     .expect("engine_parameters.descriptor_set_layout.create");
-    let mat_ref = runtime_asset_manager.get_typed(&mat).expect("invalid ref");
-    let shader_ref = runtime_asset_manager
-        .get_typed(&mat_ref.shader)
-        .expect("invalid ref");
-    assert_eq!(shader_ref.material_vk_descriptor_set_first_index, 2);
-
     let mut engine_params_descriptor_pool = br::DescriptorPoolObject::new(
         e.graphics().device().clone(),
         &br::DescriptorPoolCreateInfo::new(
@@ -228,78 +220,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             .update_descriptor_sets(&descriptor_writes, &[]);
     }
 
-    let plane_render_data = object_data_storage
-        .get_render_data(plane_object)
-        .as_ref()
-        .expect("no render data?");
-    let plane_mesh_ref = runtime_asset_manager
-        .get_typed(&plane_render_data.mesh)
-        .expect("invalid ref");
-    let plane_mesh = StandardMesh {
-        vertex_buffers: plane_mesh_ref
-            .vertex_streams
-            .iter()
-            .map(|s| {
-                RangedBuffer::from_offset_length(
-                    &plane_mesh_ref.gfx_resource,
-                    s.buffer_offset as _,
-                    (s.buffer_stride * plane_mesh_ref.vertex_count) as _,
-                )
-            })
-            .collect(),
-        vertex_count: plane_mesh_ref.vertex_count,
-    };
-
-    let gp = create_pipeline(
-        e.graphics(),
-        &mut shader_pipeline_layout_storage,
-        &runtime_asset_manager,
-        &mut material_descriptor_storage,
-        &engine_parameters_descriptor_set_layout,
-        renderpass.subpass(0),
-        plane_mesh_ref,
-        runtime_asset_manager
-            .get_typed(&plane_render_data.material)
-            .expect("invalid mat ref"),
-        runtime_asset_manager
-            .get_typed(
-                &runtime_asset_manager
-                    .get_typed(&plane_render_data.material)
-                    .expect("invalid mat ref")
-                    .shader,
-            )
-            .expect("invalid shader ref"),
-        object_data_storage
-            .get_camera(camera_object)
-            .expect("no camera?"),
-    );
-    let pl = shader_pipeline_layout_storage.query(
-        mat_ref.shader,
-        e.graphics(),
-        &&engine_parameters_descriptor_set_layout,
-        &runtime_asset_manager,
-        &mut material_descriptor_storage,
-    );
-
-    let render_image_plane = plane_mesh.draw(1).after_of(
-        BindGraphicsDescriptorSets::with_offset(
-            pl,
-            0,
-            [camera_params0, object_params0],
-            &[0u32, 0u32],
-        )
-        .then(BindGraphicsDescriptorSets::with_offset(
-            pl,
-            shader_ref.material_vk_descriptor_set_first_index,
-            plane_render_data
-                .material_property_block
-                .descriptor_sets
-                .clone(),
-            &[],
-        )),
-    );
-    let color_renders = BindGraphicsPipeline(&gp).then(render_image_plane);
-
     let mut render_cb = CommandBundle::new(
         e.graphics(),
         CBSubmissionType::Graphics,
@@ -324,7 +244,13 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         e.wait_for_last_rendering_completion()
                             .expect("Failed to wait last render completion");
 
-                        unsafe { render_cb.reset().expect("Resetting RenderCB") };
+                        if render_cb_valid {
+                            // invalidate render cb due to framebuffer recreation
+                            unsafe {
+                                render_cb.reset().expect("Resetting RenderCB");
+                            }
+                            render_cb_valid = false;
+                        }
                         drop(framebuffers);
                         drop(backbuffer_resources);
 
@@ -368,25 +294,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                             })
                             .collect::<Result<Vec<_>, _>>()
                             .expect("Bind Framebuffers");
-
-                        for (mut cb, fb) in render_cb.iter_mut().zip(&framebuffers) {
-                            let begin_main_rp = BeginRenderPass::new(
-                                &renderpass.object,
-                                fb,
-                                br::vk::VkExtent2D::from(new_size)
-                                    .into_rect(br::vk::VkOffset2D::ZERO),
-                                br::SubpassContents::Inline,
-                            )
-                            .with_clear_values(vec![br::ClearValue::color([0.0; 4])]);
-
-                            (&color_renders)
-                                .between(begin_main_rp, EndRenderPass)
-                                .execute_and_finish(unsafe {
-                                    cb.begin(&br::CommandBufferBeginInfo::new())
-                                        .expect("Failed to begin command recording")
-                                })
-                                .expect("Failed to record render commands");
-                        }
 
                         continue;
                     }
@@ -569,7 +476,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                             )
                             .expect("Failed to set render cb name");
 
-                        /*let mut rec = unsafe {
+                        let mut rec = unsafe {
                             cb.begin(&br::CommandBufferBeginInfo::new())
                                 .expect("render_cb.begin")
                         };
@@ -585,34 +492,104 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         );
 
                         // TODO: batching / minimize state changes
-                        for xs in object_data_storage.ordered_render_entities {
-                            for e in xs {
-                                let Some(rd) = object_data_storage.get_render_data(e).as_ref() else {
+                        for (_, xs) in &object_data_storage.ordered_render_entities {
+                            for &entity in xs {
+                                let Some(rd) = object_data_storage.get_render_data(entity).as_ref()
+                                else {
                                     continue;
                                 };
 
-                                let material_ref = asset_mgr.get_typed(&rd.material)
+                                let mat_ref = runtime_asset_manager
+                                    .get_typed(&rd.material)
+                                    .expect("invalid material ref");
+                                let shader_ref = runtime_asset_manager
+                                    .get_typed(&mat_ref.shader)
+                                    .expect("invalid shader ref");
+                                let gp = pipeline_storage.query(
+                                    rd.material,
+                                    rd.mesh,
+                                    object_data_storage
+                                        .get_camera(camera_object)
+                                        .expect("no camera?"),
+                                    renderpass.subpass(0),
+                                    e.graphics(),
+                                    &runtime_asset_manager,
+                                    &engine_parameters_descriptor_set_layout,
+                                    &mut material_descriptor_storage,
+                                    &mut shader_pipeline_layout_storage,
+                                );
+                                let pl = shader_pipeline_layout_storage.query(
+                                    mat_ref.shader,
+                                    e.graphics(),
+                                    &&engine_parameters_descriptor_set_layout,
+                                    &runtime_asset_manager,
+                                    &mut material_descriptor_storage,
+                                );
+
+                                let plane_mesh_ref = runtime_asset_manager
+                                    .get_typed(&rd.mesh)
+                                    .expect("invalid ref");
+                                let plane_mesh = StandardMesh {
+                                    vertex_buffers: plane_mesh_ref
+                                        .vertex_streams
+                                        .iter()
+                                        .map(|s| {
+                                            RangedBuffer::from_offset_length(
+                                                &plane_mesh_ref.gfx_resource,
+                                                s.buffer_offset as _,
+                                                (s.buffer_stride * plane_mesh_ref.vertex_count)
+                                                    as _,
+                                            )
+                                        })
+                                        .collect(),
+                                    vertex_count: plane_mesh_ref.vertex_count,
+                                };
+
+                                rec = rec
+                                    .bind_pipeline(br::PipelineBindPoint::Graphics, &gp)
+                                    .bind_descriptor_sets(
+                                        br::PipelineBindPoint::Graphics,
+                                        &pl,
+                                        0,
+                                        &[camera_params0, object_params0],
+                                        &[0, 0],
+                                    )
+                                    .bind_descriptor_sets(
+                                        br::PipelineBindPoint::Graphics,
+                                        &pl,
+                                        shader_ref.material_vk_descriptor_set_first_index,
+                                        &rd.material_property_block.descriptor_sets,
+                                        &[],
+                                    );
+                                rec = rec.bind_vertex_buffers(
+                                    0,
+                                    &plane_mesh_ref
+                                        .vertex_streams
+                                        .iter()
+                                        .map(|_| plane_mesh_ref.gfx_resource.as_transparent_ref())
+                                        .collect::<Vec<_>>(),
+                                    &plane_mesh_ref
+                                        .vertex_streams
+                                        .iter()
+                                        .map(|x| x.buffer_offset as _)
+                                        .collect::<Vec<_>>(),
+                                );
+                                if let Some(ref index) = plane_mesh_ref.index {
+                                    rec = rec
+                                        .bind_index_buffer(
+                                            &plane_mesh_ref.gfx_resource,
+                                            index.buffer_offset as _,
+                                            index.r#type.into_vk(),
+                                        )
+                                        .draw_indexed(plane_mesh_ref.vertex_count, 1, 0, 0, 0);
+                                } else {
+                                    rec = rec.draw(plane_mesh_ref.vertex_count, 1, 0, 0);
+                                }
                             }
                         }
 
                         rec = rec.end_render_pass();
-                        rec.end().expect("render_cb.end");*/
-
-                        let begin_main_rp = BeginRenderPass::new(
-                            &renderpass.object,
-                            fb,
-                            br::Extent2D::from(screen_size).into_rect(br::vk::VkOffset2D::ZERO),
-                            br::SubpassContents::Inline,
-                        )
-                        .with_clear_values(vec![br::ClearValue::color([0.0; 4])]);
-
-                        (&color_renders)
-                            .between(begin_main_rp, EndRenderPass)
-                            .execute_and_finish(unsafe {
-                                cb.begin(&br::CommandBufferBeginInfo::new())
-                                    .expect("Failed to begin command recording")
-                            })
-                            .expect("Failed to record render commands");
+                        rec.end().expect("render_cb.end");
                     }
 
                     render_cb_valid = true;
@@ -635,7 +612,13 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 e.wait_for_last_rendering_completion()
                     .expect("Failed to wait last render completion");
 
-                unsafe { render_cb.reset().expect("Resetting RenderCB") };
+                if render_cb_valid {
+                    // invalidate render cb due to framebuffer recreation
+                    unsafe {
+                        render_cb.reset().expect("Resetting RenderCB");
+                    }
+                    render_cb_valid = false;
+                }
                 drop(framebuffers);
                 drop(backbuffer_resources);
 
@@ -679,24 +662,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .expect("Bind Framebuffers");
-
-                for (mut cb, fb) in render_cb.iter_mut().zip(&framebuffers) {
-                    let begin_main_rp = BeginRenderPass::new(
-                        &renderpass.object,
-                        fb,
-                        br::vk::VkExtent2D::from(new_size).into_rect(br::vk::VkOffset2D::ZERO),
-                        br::SubpassContents::Inline,
-                    )
-                    .with_clear_values(vec![br::ClearValue::color([0.0; 4])]);
-
-                    (&color_renders)
-                        .between(begin_main_rp, EndRenderPass)
-                        .execute_and_finish(unsafe {
-                            cb.begin(&br::CommandBufferBeginInfo::new())
-                                .expect("Failed to begin command recording")
-                        })
-                        .expect("Failed to record render commands");
-                }
             }
         }
     }
@@ -910,9 +875,13 @@ impl PipelineLayoutStorage {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct VulkanGfxPipelineMeshData {
+    primitive_topology: br::PrimitiveTopology,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct VulkanGfxPipelineShaderMeshData {
     vertex_bindings: Vec<br::VertexInputBindingDescription>,
     vertex_attributes: Vec<br::VertexInputAttributeDescription>,
-    primitive_topology: br::PrimitiveTopology,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -928,30 +897,62 @@ pub struct VulkanGfxCachedGraphicsPipelineData {
 }
 
 #[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VulkanGfxPipelineMeshDataIdentifier(usize);
 
 #[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VulkanGfxPipelineShaderMeshDataIdentifier(usize);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VulkanGfxPipelineMaterialDataIdentifier(usize);
 
+#[derive(PartialEq, Eq, Hash)]
+pub struct VulkanGfxGraphicsPipelineIdentifier {
+    shader: TypedAssetResourceHandle<RuntimeShader>,
+    mesh: VulkanGfxPipelineMeshDataIdentifier,
+    shader_mesh: VulkanGfxPipelineShaderMeshDataIdentifier,
+    material: VulkanGfxPipelineMaterialDataIdentifier,
+    render_pass_handle: br::vk::VkRenderPass,
+    subpass_index: u32,
+}
+
 pub struct VulkanGfxGraphicsPipelineStore {
-    object_by_shader: HashMap<
-        TypedAssetResourceHandle<RuntimeShader>,
-        HashMap<
-            (
-                VulkanGfxPipelineMeshDataIdentifier,
-                VulkanGfxPipelineMaterialDataIdentifier,
-            ),
-            VulkanGfxCachedGraphicsPipelineData,
-        >,
-    >,
+    objects: HashMap<VulkanGfxGraphicsPipelineIdentifier, VulkanGfxCachedGraphicsPipelineData>,
+    assigned_mesh_data_identifier:
+        HashMap<TypedAssetResourceHandle<RuntimeMesh>, VulkanGfxPipelineMeshDataIdentifier>,
     mesh_data_identifier: HashMap<VulkanGfxPipelineMeshData, VulkanGfxPipelineMeshDataIdentifier>,
+    mesh_data_last_identifier: usize,
+    assigned_shader_mesh_data_identifier: HashMap<
+        (
+            TypedAssetResourceHandle<RuntimeMesh>,
+            TypedAssetResourceHandle<RuntimeShader>,
+        ),
+        VulkanGfxPipelineShaderMeshDataIdentifier,
+    >,
+    shader_mesh_data_identifier:
+        HashMap<VulkanGfxPipelineShaderMeshData, VulkanGfxPipelineShaderMeshDataIdentifier>,
+    shader_mesh_data_last_identifier: usize,
+    assigned_material_data_identifier:
+        HashMap<TypedAssetResourceHandle<RuntimeMaterial>, VulkanGfxPipelineMaterialDataIdentifier>,
     material_data_identifier:
         HashMap<VulkanGfxPipelineMaterialData, VulkanGfxPipelineMaterialDataIdentifier>,
+    material_data_last_identifier: usize,
 }
 impl VulkanGfxGraphicsPipelineStore {
     pub fn new() -> Self {
         Self {
-            object_by_shader: HashMap::new(),
+            objects: HashMap::new(),
+            assigned_mesh_data_identifier: HashMap::new(),
+            mesh_data_identifier: HashMap::new(),
+            mesh_data_last_identifier: 0,
+            assigned_shader_mesh_data_identifier: HashMap::new(),
+            shader_mesh_data_identifier: HashMap::new(),
+            shader_mesh_data_last_identifier: 0,
+            assigned_material_data_identifier: HashMap::new(),
+            material_data_identifier: HashMap::new(),
+            material_data_last_identifier: 0,
         }
     }
 
@@ -960,16 +961,211 @@ impl VulkanGfxGraphicsPipelineStore {
         material: TypedAssetResourceHandle<RuntimeMaterial>,
         mesh: TypedAssetResourceHandle<RuntimeMesh>,
         camera: &CameraData,
+        pass: br::SubpassRef<PeridotVulkanGfxNativeRenderPass>,
+        gfx: &peridot::Graphics,
         asset_mgr: &RuntimeAssetManager,
+        engine_parameters_descriptor_set_layout: &(
+             impl br::VkHandle<Handle = br::vk::VkDescriptorSetLayout> + ?Sized
+         ),
+        material_descriptor_storage: &mut MaterialDescriptorStorage,
+        shader_pipeline_layout_storage: &mut PipelineLayoutStorage,
     ) -> &br::PipelineObject<peridot::VulkanGfx> {
         let shader = asset_mgr
             .get_typed(&material)
             .expect("invalid material ref")
             .shader;
-        let shader_line = self
-            .object_by_shader
-            .entry(shader)
-            .or_insert_with(HashMap::new);
+
+        let mesh_data_identifier = *self
+            .assigned_mesh_data_identifier
+            .entry(mesh)
+            .or_insert_with(|| {
+                let data = VulkanGfxPipelineMeshData {
+                    primitive_topology: asset_mgr
+                        .get_typed(&mesh)
+                        .expect("invalid mesh ref")
+                        .topology
+                        .into_vk(),
+                };
+
+                *self.mesh_data_identifier.entry(data).or_insert_with(|| {
+                    self.mesh_data_last_identifier += 1;
+                    VulkanGfxPipelineMeshDataIdentifier(self.mesh_data_last_identifier - 1)
+                })
+            });
+        let shader_mesh_data_identifier = *self
+            .assigned_shader_mesh_data_identifier
+            .entry((mesh, shader))
+            .or_insert_with(|| {
+                let ba = asset_mgr
+                    .get_typed(&mesh)
+                    .expect("invaild mesh ref")
+                    .vk_pipeline_vertex_input_state(
+                        asset_mgr.get_typed(&shader).expect("invalid shader ref"),
+                    );
+                let data = VulkanGfxPipelineShaderMeshData {
+                    vertex_bindings: ba.bindings,
+                    vertex_attributes: ba.attributes,
+                };
+
+                *self
+                    .shader_mesh_data_identifier
+                    .entry(data)
+                    .or_insert_with(|| {
+                        self.shader_mesh_data_last_identifier += 1;
+                        VulkanGfxPipelineShaderMeshDataIdentifier(
+                            self.shader_mesh_data_last_identifier - 1,
+                        )
+                    })
+            });
+        let material_data_identifier = *self
+            .assigned_material_data_identifier
+            .entry(material)
+            .or_insert_with(|| {
+                let material = asset_mgr
+                    .get_typed(&material)
+                    .expect("invalid material ref");
+                let data = VulkanGfxPipelineMaterialData {
+                    culling: material.culling.into_vk(),
+                    polygon: if material.wireframed {
+                        br::PolygonMode::Line
+                    } else {
+                        br::PolygonMode::Fill
+                    },
+                    front_face: material.prim_order.into_vk(),
+                };
+
+                *self
+                    .material_data_identifier
+                    .entry(data)
+                    .or_insert_with(|| {
+                        self.material_data_last_identifier += 1;
+                        VulkanGfxPipelineMaterialDataIdentifier(
+                            self.material_data_last_identifier - 1,
+                        )
+                    })
+            });
+
+        match self.objects.entry(VulkanGfxGraphicsPipelineIdentifier {
+            shader,
+            mesh: mesh_data_identifier,
+            shader_mesh: shader_mesh_data_identifier,
+            material: material_data_identifier,
+            render_pass_handle: pass.0.object.native_ptr(),
+            subpass_index: pass.1,
+        }) {
+            hash_map::Entry::Occupied(e) => {
+                let sink = e.into_mut();
+                if (*sink).bound_rt_size.width == camera.output_size.0
+                    && (*sink).bound_rt_size.height == camera.output_size.1
+                {
+                    // same size
+                    return &(*sink).object;
+                }
+
+                // recreate
+                let pl = shader_pipeline_layout_storage.query(
+                    shader,
+                    gfx,
+                    engine_parameters_descriptor_set_layout,
+                    asset_mgr,
+                    material_descriptor_storage,
+                );
+                let mesh = asset_mgr.get_typed(&mesh).expect("invalid mesh ref");
+                let material = asset_mgr
+                    .get_typed(&material)
+                    .expect("invalid material ref");
+                let shader = asset_mgr.get_typed(&shader).expect("invalid shader ref");
+
+                let pipeline_vertex_input_state = mesh.vk_pipeline_vertex_input_state(shader);
+                let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
+                let pipeline_input_assembly_state = mesh.vk_pipeline_input_assembly_state();
+
+                let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
+                let vp = [sc[0].make_viewport(0.0..1.0)];
+                let attachment_color_blend_states = (0..pass.0.rt_count_per_subpass
+                    [pass.1 as usize])
+                    .map(|n| shader.pipeline_color_blend_attachment_state(n))
+                    .collect::<Vec<_>>();
+                let pipeline_color_blend_state =
+                    shader.pipeline_color_blend_state(&attachment_color_blend_states);
+
+                let [gp] = gfx
+                    .device()
+                    .new_graphics_pipeline_array(
+                        &[br::GraphicsPipelineCreateInfo::new(
+                            &pl,
+                            pass.0.object.subpass(pass.1),
+                            &shader.pipeline_shader_stages().collect::<Vec<_>>(),
+                            &pipeline_vertex_input_state,
+                            &pipeline_input_assembly_state,
+                            &br::PipelineViewportStateCreateInfo::new_array(&vp, &sc),
+                            &material.vk_pipeline_rasterization_state(),
+                            &pipeline_color_blend_state,
+                        )
+                        .set_multisample_state(&br::PipelineMultisampleStateCreateInfo::new())],
+                        None::<&br::PipelineCacheObject<peridot::DeviceObject>>,
+                    )
+                    .expect("Create GraphicsPipeline");
+
+                *sink = VulkanGfxCachedGraphicsPipelineData {
+                    object: gp.clone_parent(),
+                    bound_rt_size: br::Extent2D::from(camera.output_size),
+                };
+                &(*sink).object
+            }
+            hash_map::Entry::Vacant(e) => {
+                // create new
+                let pl = shader_pipeline_layout_storage.query(
+                    shader,
+                    gfx,
+                    engine_parameters_descriptor_set_layout,
+                    asset_mgr,
+                    material_descriptor_storage,
+                );
+                let mesh = asset_mgr.get_typed(&mesh).expect("invalid mesh ref");
+                let material = asset_mgr
+                    .get_typed(&material)
+                    .expect("invalid material ref");
+                let shader = asset_mgr.get_typed(&shader).expect("invalid shader ref");
+
+                let pipeline_vertex_input_state = mesh.vk_pipeline_vertex_input_state(shader);
+                let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
+                let pipeline_input_assembly_state = mesh.vk_pipeline_input_assembly_state();
+
+                let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
+                let vp = [sc[0].make_viewport(0.0..1.0)];
+                let attachment_color_blend_states = (0..pass.0.rt_count_per_subpass
+                    [pass.1 as usize])
+                    .map(|n| shader.pipeline_color_blend_attachment_state(n))
+                    .collect::<Vec<_>>();
+                let pipeline_color_blend_state =
+                    shader.pipeline_color_blend_state(&attachment_color_blend_states);
+
+                let [gp] = gfx
+                    .device()
+                    .new_graphics_pipeline_array(
+                        &[br::GraphicsPipelineCreateInfo::new(
+                            &pl,
+                            pass.0.object.subpass(pass.1),
+                            &shader.pipeline_shader_stages().collect::<Vec<_>>(),
+                            &pipeline_vertex_input_state,
+                            &pipeline_input_assembly_state,
+                            &br::PipelineViewportStateCreateInfo::new_array(&vp, &sc),
+                            &material.vk_pipeline_rasterization_state(),
+                            &pipeline_color_blend_state,
+                        )
+                        .set_multisample_state(&br::PipelineMultisampleStateCreateInfo::new())],
+                        None::<&br::PipelineCacheObject<peridot::DeviceObject>>,
+                    )
+                    .expect("Create GraphicsPipeline");
+
+                &e.insert(VulkanGfxCachedGraphicsPipelineData {
+                    object: gp.clone_parent(),
+                    bound_rt_size: br::Extent2D::from(camera.output_size),
+                })
+                .object
+            }
+        }
     }
 }
 
