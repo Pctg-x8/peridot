@@ -21,7 +21,11 @@ macro_rules! align2 {
 #[repr(i32)]
 pub enum PixelFormat {
     RGBA32 = br::vk::VK_FORMAT_R8G8B8A8_UNORM,
+    #[allow(nonstandard_style)]
+    RGBA32_SRGB = br::vk::VK_FORMAT_R8G8B8A8_SRGB,
     BGRA32 = br::vk::VK_FORMAT_B8G8R8A8_UNORM,
+    #[allow(nonstandard_style)]
+    BGRA32_SRGB = br::vk::VK_FORMAT_B8G8R8A8_SRGB,
     RGB24 = br::vk::VK_FORMAT_R8G8B8_UNORM,
     BGR24 = br::vk::VK_FORMAT_B8G8R8_UNORM,
     RGBA64F = br::vk::VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -37,7 +41,10 @@ impl PixelFormat {
     /// Bits per pixel for each format enums
     pub const fn bpp(self) -> usize {
         match self {
-            PixelFormat::RGBA32 | PixelFormat::BGRA32 => 32,
+            PixelFormat::RGBA32
+            | PixelFormat::BGRA32
+            | PixelFormat::RGBA32_SRGB
+            | PixelFormat::BGRA32_SRGB => 32,
             PixelFormat::RGB24 | PixelFormat::BGR24 => 24,
             PixelFormat::RGBA64F => 64,
             PixelFormat::RGB96F => 96,
@@ -59,7 +66,9 @@ impl PixelFormat {
             | PixelFormat::ASTC4x4
             | PixelFormat::BC7
             | PixelFormat::BC7_SRGB
-            | PixelFormat::ETC2_RGBA32 => 4,
+            | PixelFormat::ETC2_RGBA32
+            | PixelFormat::BGRA32_SRGB
+            | PixelFormat::RGBA32_SRGB => 4,
             PixelFormat::RGBA64F => 8,
         }
     }

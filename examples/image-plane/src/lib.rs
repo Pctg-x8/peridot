@@ -464,6 +464,42 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         object_data_storage.ordered_render_entities
                     );
 
+                    let mut main_camera_graphic_workflow =
+                        GraphicWorkflowBuilder::new(TextureResourceDescriptor {
+                            width: object_data_storage
+                                .get_camera(camera_object)
+                                .expect("no camera")
+                                .output_size
+                                .0,
+                            height: object_data_storage
+                                .get_camera(camera_object)
+                                .expect("no camera")
+                                .output_size
+                                .1,
+                            depth: 1,
+                            format: match e.back_buffer_format() {
+                                x if x == br::vk::VK_FORMAT_R8G8B8A8_UNORM => {
+                                    peridot::PixelFormat::RGBA32
+                                }
+                                x if x == br::vk::VK_FORMAT_R8G8B8A8_SRGB => {
+                                    peridot::PixelFormat::RGBA32_SRGB
+                                }
+                                x if x == br::vk::VK_FORMAT_B8G8R8A8_UNORM => {
+                                    peridot::PixelFormat::BGRA32
+                                }
+                                x if x == br::vk::VK_FORMAT_B8G8R8A8_SRGB => {
+                                    peridot::PixelFormat::BGRA32_SRGB
+                                }
+                                _ => unimplemented!(),
+                            },
+                        });
+                    ObjectStorageRenderWorkflow::new(
+                        &mut main_camera_graphic_workflow,
+                        &object_data_storage,
+                    );
+                    // TODO: build commands and render passes from workflow builder
+                    drop(main_camera_graphic_workflow);
+
                     #[allow(unused_variables)]
                     for (n, (mut cb, fb)) in render_cb.iter_mut().zip(&framebuffers).enumerate() {
                         #[cfg(feature = "debug")]
@@ -2230,26 +2266,32 @@ impl StagingScratchBuffer {
 }
 
 /// Peridot Graphic Workflow(API like RenderGraph)
-pub struct GraphicWorkflowManager {
+pub struct GraphicWorkflowBuilder<'a> {
     texture_resources: Vec<TextureResourceDescriptor>,
     buffer_resources: Vec<BufferResourceDescriptor>,
-    blocks: Vec<Box<dyn GraphicWorkflowBlock>>,
+    output_texture_desc: TextureResourceDescriptor,
+    blocks: Vec<(
+        Box<dyn GraphicWorkflowBlock + 'a>,
+        GraphicWorkflowIODescriptor,
+    )>,
 }
-impl GraphicWorkflowManager {
-    pub fn new() -> Self {
+impl<'a> GraphicWorkflowBuilder<'a> {
+    pub fn new(output_texture_desc: TextureResourceDescriptor) -> Self {
         Self {
             texture_resources: Vec::new(),
             buffer_resources: Vec::new(),
+            output_texture_desc,
             blocks: Vec::new(),
         }
     }
 
-    pub fn add_block<B: GraphicWorkflowBlock + 'static>(
+    pub fn add_block<B: GraphicWorkflowBlock + 'a>(
         &mut self,
         mut b: Box<B>,
+        io_desc: GraphicWorkflowIODescriptor,
     ) -> GraphicWorkflowBlockHandle {
         let h = GraphicWorkflowBlockHandle(Box::as_mut_ptr(&mut b).cast());
-        self.blocks.push(b);
+        self.blocks.push((b, io_desc));
 
         h
     }
@@ -2263,12 +2305,17 @@ impl GraphicWorkflowManager {
         self.buffer_resources.push(desc);
         BufferResourceHandle(unsafe { NonZeroUsize::new_unchecked(self.buffer_resources.len()) })
     }
+
+    pub fn output_texture_desc(&self) -> &TextureResourceDescriptor {
+        &self.output_texture_desc
+    }
 }
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureResourceHandle(NonZeroUsize);
 
+#[derive(Clone)]
 pub struct TextureResourceDescriptor {
     pub width: u32,
     pub height: u32,
@@ -2297,15 +2344,88 @@ pub enum BufferResourceUsageFlags {
     ReadWrite,
 }
 
+pub enum RenderTargetTextureResourceLoadAction {
+    DontCare,
+    Clear,
+    Load,
+    /// 初回利用　かつ　Cameraが背景消去を要求していればClear、それ以外はLoad
+    Auto,
+}
+
+pub enum RenderTargetTextureResourceStoreAction {
+    DontCare,
+    Store,
+}
+
 pub struct GraphicWorkflowIODescriptor {
     pub texture_usages: HashMap<TextureResourceHandle, TextureResourceUsageFlags>,
     pub buffer_usages: HashMap<BufferResourceHandle, BufferResourceUsageFlags>,
+    pub render_targets: Vec<(
+        TextureResourceHandle,
+        RenderTargetTextureResourceLoadAction,
+        RenderTargetTextureResourceStoreAction,
+    )>,
 }
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GraphicWorkflowBlockHandle(*mut core::ffi::c_void);
 
-pub trait GraphicWorkflowBlock {
-    fn build(&mut self) -> GraphicWorkflowIODescriptor;
+pub trait GraphicWorkflowBlock {}
+
+pub trait GraphicRenderWorkflowBlock: GraphicWorkflowBlock {
+    fn populate_commands(&mut self, commands: &mut GraphicWorkflowRenderCommands);
+}
+
+pub struct ObjectStorageRenderWorkflow<'a> {
+    object_data_storage: &'a ObjectDataStorage,
+}
+impl<'a> ObjectStorageRenderWorkflow<'a> {
+    pub fn new(
+        builder: &mut GraphicWorkflowBuilder<'a>,
+        object_data_storage: &'a ObjectDataStorage,
+    ) -> GraphicWorkflowBlockHandle {
+        let rt = builder.create_texture(builder.output_texture_desc().clone());
+        builder.add_block(
+            Box::new(Self {
+                object_data_storage,
+            }),
+            GraphicWorkflowIODescriptor {
+                texture_usages: FromIterator::from_iter([]),
+                buffer_usages: FromIterator::from_iter([]),
+                render_targets: vec![(
+                    rt,
+                    RenderTargetTextureResourceLoadAction::Auto,
+                    RenderTargetTextureResourceStoreAction::Store,
+                )],
+            },
+        )
+    }
+}
+impl GraphicWorkflowBlock for ObjectStorageRenderWorkflow<'_> {}
+impl GraphicRenderWorkflowBlock for ObjectStorageRenderWorkflow<'_> {
+    fn populate_commands(&mut self, commands: &mut GraphicWorkflowRenderCommands) {
+        commands.push(GraphicWorkflowRenderCommand::DrawObjects {
+            max_render_order: None,
+        });
+    }
+}
+
+pub struct GraphicWorkflowRenderCommands {
+    commands: Vec<GraphicWorkflowRenderCommand>,
+}
+impl GraphicWorkflowRenderCommands {
+    fn new() -> Self {
+        Self {
+            commands: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, cmd: GraphicWorkflowRenderCommand) {
+        self.commands.push(cmd);
+    }
+}
+
+pub enum GraphicWorkflowRenderCommand {
+    DrawObjects { max_render_order: Option<i32> },
 }
