@@ -6,7 +6,7 @@ use br::Device;
 use parking_lot::RwLock;
 use peridot::audio::PreloadedPlayableWav;
 use peridot::math::{Matrix4, One, ProjectionMethod, Quaternion, Vector3};
-use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates, align2};
+use peridot::{CBSubmissionType, CommandBundle, align2};
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_memory_manager::MemoryManager;
 use peridot_runtime_asset_manager::{
@@ -63,6 +63,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut material_descriptor_storage = MaterialDescriptorStorage::new();
     let mut staging_scratch_buffer = StagingScratchBuffer::new(e.graphics());
     let mut descriptor_update_batcher = DescriptorUpdateBatcher::new();
+    let mut render_pass_store = VulkanGfxRenderPassStore::new();
     let mut shader_pipeline_layout_storage = PipelineLayoutStorage::new();
 
     let plane_mesh = runtime_asset_manager.create(
@@ -115,25 +116,35 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut update_cb =
         CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
 
-    let back_buffer_attachment = e
-        .back_buffer_attachment_desc()
-        .color_memory_op(br::LoadOp::Clear, br::StoreOp::Store);
-    let color_outputs = [br::AttachmentReference::new(
-        0,
-        br::ImageLayout::ColorAttachmentOpt,
-    )];
-    let color_render_subpass = br::SubpassDescription::new().color_attachments(&color_outputs, &[]);
-    let renderpass = br::RenderPassObject::new(
-        e.graphics().device().clone(),
-        &br::RenderPassCreateInfo::new(
-            &[back_buffer_attachment],
-            &[color_render_subpass],
-            &[SubpassDependencyTemplates::to_color_attachment_in(
-                None, 0, true,
-            )],
-        ),
-    )
-    .expect("Create RenderPass");
+    // defined by camera(graphic workflow)
+    let renderpass = render_pass_store.query(
+        VulkanGfxRenderPassShape {
+            attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
+                format: e.back_buffer_format(),
+                layout: e.requesting_back_buffer_layout().0.from_undefined(),
+                load_op: br::LoadOp::Clear,
+                store_op: br::StoreOp::Store,
+                stencil_load_op: br::LoadOp::DontCare,
+                stencil_store_op: br::StoreOp::DontCare,
+            }],
+            subpass_descriptions: vec![VulkanGfxRenderPassSubpassDescription {
+                color_attachments: vec![br::AttachmentReference::new(
+                    0,
+                    br::ImageLayout::ColorAttachmentOpt,
+                )],
+                ..Default::default()
+            }],
+            subpass_dependencies: vec![VulkanGfxRenderPassSubpassDependency {
+                src_pass: Some(0),
+                dst_pass: None,
+                src_access_mask: br::AccessFlags::COLOR_ATTACHMENT.write,
+                dst_access_mask: br::AccessFlags::MEMORY.read,
+                src_pipeline_stage_mask: br::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                dst_pipeline_stage_mask: br::PipelineStageFlags::TOP_OF_PIPE,
+            }],
+        },
+        e.graphics(),
+    );
     let mut backbuffer_resources = e
         .iter_back_buffers()
         .map(|x| LocalImageView {
@@ -159,7 +170,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             br::FramebufferObject::new(
                 e.graphics_device().clone(),
                 &br::FramebufferCreateInfo::new(
-                    &renderpass,
+                    &renderpass.object,
                     &[b.as_transparent_ref()],
                     screen_size.0,
                     screen_size.1,
@@ -348,7 +359,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                                 br::FramebufferObject::new(
                                     e.graphics_device().clone(),
                                     &br::FramebufferCreateInfo::new(
-                                        &renderpass,
+                                        &renderpass.object,
                                         &[b.as_transparent_ref()],
                                         new_size.0,
                                         new_size.1,
@@ -360,7 +371,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
                         for (mut cb, fb) in render_cb.iter_mut().zip(&framebuffers) {
                             let begin_main_rp = BeginRenderPass::new(
-                                &renderpass,
+                                &renderpass.object,
                                 fb,
                                 br::vk::VkExtent2D::from(new_size)
                                     .into_rect(br::vk::VkOffset2D::ZERO),
@@ -588,7 +599,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         rec.end().expect("render_cb.end");*/
 
                         let begin_main_rp = BeginRenderPass::new(
-                            &renderpass,
+                            &renderpass.object,
                             fb,
                             br::Extent2D::from(screen_size).into_rect(br::vk::VkOffset2D::ZERO),
                             br::SubpassContents::Inline,
@@ -659,7 +670,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         br::FramebufferObject::new(
                             e.graphics_device().clone(),
                             &br::FramebufferCreateInfo::new(
-                                &renderpass,
+                                &renderpass.object,
                                 &[b.as_transparent_ref()],
                                 new_size.0,
                                 new_size.1,
@@ -671,7 +682,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
                 for (mut cb, fb) in render_cb.iter_mut().zip(&framebuffers) {
                     let begin_main_rp = BeginRenderPass::new(
-                        &renderpass,
+                        &renderpass.object,
                         fb,
                         br::vk::VkExtent2D::from(new_size).into_rect(br::vk::VkOffset2D::ZERO),
                         br::SubpassContents::Inline,
@@ -708,16 +719,52 @@ pub struct VulkanGfxRenderPassAttachmentDescription {
     pub stencil_store_op: br::StoreOp,
 }
 
+#[derive(PartialEq, Eq, Hash, Default)]
+pub struct VulkanGfxRenderPassSubpassDescription {
+    pub input_attachments: Vec<br::AttachmentReference>,
+    pub color_attachments: Vec<br::AttachmentReference>,
+    pub preserve_attachment_indices: Vec<u32>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub struct VulkanGfxRenderPassSubpassDependency {
+    pub src_pass: Option<u32>,
+    pub dst_pass: Option<u32>,
+    pub src_access_mask: u32,
+    pub dst_access_mask: u32,
+    pub src_pipeline_stage_mask: br::PipelineStageFlags,
+    pub dst_pipeline_stage_mask: br::PipelineStageFlags,
+}
+
 #[derive(PartialEq, Eq, Hash)]
 pub struct VulkanGfxRenderPassShape {
     pub attachment_descriptions: Vec<VulkanGfxRenderPassAttachmentDescription>,
-    pub subpass_descriptions: Vec<br::SubpassDescription>,
-    pub subpass_dependencies: Vec<br::vk::VkSubpassDependency>,
+    pub subpass_descriptions: Vec<VulkanGfxRenderPassSubpassDescription>,
+    pub subpass_dependencies: Vec<VulkanGfxRenderPassSubpassDependency>,
 }
 
+pub struct PeridotVulkanGfxNativeRenderPass {
+    object: br::RenderPassObject<peridot::VulkanGfx>,
+    rt_count_per_subpass: Vec<u32>,
+}
+impl br::VkHandle for PeridotVulkanGfxNativeRenderPass {
+    type Handle = br::vk::VkRenderPass;
+
+    #[inline(always)]
+    fn native_ptr(&self) -> Self::Handle {
+        self.object.native_ptr()
+    }
+}
+impl br::DeviceChildHandle for PeridotVulkanGfxNativeRenderPass {
+    #[inline(always)]
+    fn device_handle(&self) -> bedrock::vk::VkDevice {
+        self.object.device_handle()
+    }
+}
+impl br::RenderPass for PeridotVulkanGfxNativeRenderPass {}
+
 pub struct VulkanGfxRenderPassStore {
-    render_pass_by_shape:
-        HashMap<VulkanGfxRenderPassShape, br::RenderPassObject<peridot::VulkanGfx>>,
+    render_pass_by_shape: HashMap<VulkanGfxRenderPassShape, PeridotVulkanGfxNativeRenderPass>,
 }
 impl VulkanGfxRenderPassStore {
     pub fn new() -> Self {
@@ -730,11 +777,11 @@ impl VulkanGfxRenderPassStore {
         &mut self,
         shape: VulkanGfxRenderPassShape,
         gfx: &peridot::Graphics,
-    ) -> &br::RenderPassObject<peridot::VulkanGfx> {
+    ) -> &PeridotVulkanGfxNativeRenderPass {
         self.render_pass_by_shape
             .entry(shape)
             .or_insert_with_key(|shape| {
-                br::RenderPassObject::new(
+                let object = br::RenderPassObject::new(
                     gfx.device().clone(),
                     &br::RenderPassCreateInfo::new(
                         &shape
@@ -754,11 +801,50 @@ impl VulkanGfxRenderPassStore {
                                 })
                             })
                             .collect::<Vec<_>>(),
-                        &shape.subpass_descriptions,
-                        &shape.subpass_dependencies,
+                        &shape
+                            .subpass_descriptions
+                            .iter()
+                            .map(|x| unsafe {
+                                br::SubpassDescription::from_raw(br::vk::VkSubpassDescription {
+                                    inputAttachmentCount: x.input_attachments.len() as _,
+                                    pInputAttachments: x.input_attachments.as_ptr().cast(),
+                                    colorAttachmentCount: x.color_attachments.len() as _,
+                                    pColorAttachments: x.color_attachments.as_ptr().cast(),
+                                    pResolveAttachments: core::ptr::null(),
+                                    pDepthStencilAttachment: core::ptr::null(),
+                                    preserveAttachmentCount: x.preserve_attachment_indices.len()
+                                        as _,
+                                    pPreserveAttachments: x.preserve_attachment_indices.as_ptr(),
+                                    pipelineBindPoint: br::PipelineBindPoint::Graphics as _,
+                                    flags: 0,
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                        &shape
+                            .subpass_dependencies
+                            .iter()
+                            .map(|x| br::vk::VkSubpassDependency {
+                                srcSubpass: x.src_pass.unwrap_or(br::vk::VK_SUBPASS_EXTERNAL),
+                                dstSubpass: x.dst_pass.unwrap_or(br::vk::VK_SUBPASS_EXTERNAL),
+                                srcAccessMask: x.src_access_mask,
+                                dstAccessMask: x.dst_access_mask,
+                                srcStageMask: x.src_pipeline_stage_mask.bits(),
+                                dstStageMask: x.dst_pipeline_stage_mask.bits(),
+                                dependencyFlags: 0,
+                            })
+                            .collect::<Vec<_>>(),
                     ),
                 )
-                .expect("render_pass.create")
+                .expect("render_pass.create");
+
+                PeridotVulkanGfxNativeRenderPass {
+                    object,
+                    rt_count_per_subpass: shape
+                        .subpass_descriptions
+                        .iter()
+                        .map(|x| x.color_attachments.len() as _)
+                        .collect(),
+                }
             })
     }
 }
@@ -822,6 +908,71 @@ impl PipelineLayoutStorage {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct VulkanGfxPipelineMeshData {
+    vertex_bindings: Vec<br::VertexInputBindingDescription>,
+    vertex_attributes: Vec<br::VertexInputAttributeDescription>,
+    primitive_topology: br::PrimitiveTopology,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct VulkanGfxPipelineMaterialData {
+    pub culling: br::CullModeFlags,
+    pub front_face: br::FrontFace,
+    pub polygon: br::PolygonMode,
+}
+
+pub struct VulkanGfxCachedGraphicsPipelineData {
+    object: br::PipelineObject<peridot::VulkanGfx>,
+    bound_rt_size: br::Extent2D,
+}
+
+#[repr(transparent)]
+pub struct VulkanGfxPipelineMeshDataIdentifier(usize);
+
+#[repr(transparent)]
+pub struct VulkanGfxPipelineMaterialDataIdentifier(usize);
+
+pub struct VulkanGfxGraphicsPipelineStore {
+    object_by_shader: HashMap<
+        TypedAssetResourceHandle<RuntimeShader>,
+        HashMap<
+            (
+                VulkanGfxPipelineMeshDataIdentifier,
+                VulkanGfxPipelineMaterialDataIdentifier,
+            ),
+            VulkanGfxCachedGraphicsPipelineData,
+        >,
+    >,
+    mesh_data_identifier: HashMap<VulkanGfxPipelineMeshData, VulkanGfxPipelineMeshDataIdentifier>,
+    material_data_identifier:
+        HashMap<VulkanGfxPipelineMaterialData, VulkanGfxPipelineMaterialDataIdentifier>,
+}
+impl VulkanGfxGraphicsPipelineStore {
+    pub fn new() -> Self {
+        Self {
+            object_by_shader: HashMap::new(),
+        }
+    }
+
+    pub fn query(
+        &mut self,
+        material: TypedAssetResourceHandle<RuntimeMaterial>,
+        mesh: TypedAssetResourceHandle<RuntimeMesh>,
+        camera: &CameraData,
+        asset_mgr: &RuntimeAssetManager,
+    ) -> &br::PipelineObject<peridot::VulkanGfx> {
+        let shader = asset_mgr
+            .get_typed(&material)
+            .expect("invalid material ref")
+            .shader;
+        let shader_line = self
+            .object_by_shader
+            .entry(shader)
+            .or_insert_with(HashMap::new);
+    }
+}
+
 fn create_pipeline(
     gfx: &peridot::Graphics,
     shader_pipeline_layout_storage: &mut PipelineLayoutStorage,
@@ -830,7 +981,7 @@ fn create_pipeline(
     engine_parameters_descriptor_set_layout: &(
          impl br::VkHandle<Handle = br::vk::VkDescriptorSetLayout> + ?Sized
      ),
-    subpass: br::SubpassRef<impl br::VkHandle<Handle = br::vk::VkRenderPass>>,
+    subpass: br::SubpassRef<PeridotVulkanGfxNativeRenderPass>,
     rendered_mesh: &RuntimeMesh,
     material: &RuntimeMaterial,
     shader: &RuntimeShader,
@@ -850,8 +1001,9 @@ fn create_pipeline(
 
     let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
     let vp = [sc[0].make_viewport(0.0..1.0)];
-    // depending shader and render-target form
-    let attachment_color_blend_states = [shader.pipeline_color_blend_attachment_state(0)];
+    let attachment_color_blend_states = (0..subpass.0.rt_count_per_subpass[subpass.1 as usize])
+        .map(|n| shader.pipeline_color_blend_attachment_state(n))
+        .collect::<Vec<_>>();
     let pipeline_color_blend_state =
         shader.pipeline_color_blend_state(&attachment_color_blend_states);
 
@@ -860,7 +1012,7 @@ fn create_pipeline(
         .new_graphics_pipeline_array(
             &[br::GraphicsPipelineCreateInfo::new(
                 &pl,
-                subpass,
+                subpass.0.object.subpass(subpass.1),
                 &shader.pipeline_shader_stages().collect::<Vec<_>>(),
                 &pipeline_vertex_input_state,
                 &pipeline_input_assembly_state,

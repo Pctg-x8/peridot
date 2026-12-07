@@ -299,7 +299,7 @@ impl CullingMode {
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PrimitiveOrder {
     Clockwise = 0,
     #[default]
