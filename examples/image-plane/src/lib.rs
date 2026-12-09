@@ -438,8 +438,9 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     .expect("Failed to present");
             }
             peridot::Event::Resize(new_size) => {
-                e.wait_for_last_rendering_completion()
-                    .expect("Failed to wait last render completion");
+                unsafe {
+                    e.graphics_device().wait().expect("Failed to wait for work");
+                }
 
                 if render_cb_valid {
                     // invalidate render cb due to framebuffer recreation
