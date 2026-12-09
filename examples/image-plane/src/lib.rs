@@ -61,6 +61,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut staging_scratch_buffer = StagingScratchBuffer::new(e.graphics());
     let mut descriptor_update_batcher = DescriptorUpdateBatcher::new();
     let mut render_pass_store = VulkanGfxRenderPassStore::new();
+    let mut framebuffer_store = VulkanGfxFramebufferStorage::new();
     let mut shader_pipeline_layout_storage = PipelineLayoutStorage::new();
     let mut pipeline_storage = VulkanGfxGraphicsPipelineStore::new();
 
@@ -114,35 +115,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut update_cb =
         CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
 
-    // defined by camera(graphic workflow)
-    let renderpass = render_pass_store.query(
-        VulkanGfxRenderPassShape {
-            attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
-                format: e.back_buffer_format(),
-                layout: e.requesting_back_buffer_layout().0.from_undefined(),
-                load_op: br::LoadOp::Clear,
-                store_op: br::StoreOp::Store,
-                stencil_load_op: br::LoadOp::DontCare,
-                stencil_store_op: br::StoreOp::DontCare,
-            }],
-            subpass_descriptions: vec![VulkanGfxRenderPassSubpassDescription {
-                color_attachments: vec![br::AttachmentReference::new(
-                    0,
-                    br::ImageLayout::ColorAttachmentOpt,
-                )],
-                ..Default::default()
-            }],
-            subpass_dependencies: vec![VulkanGfxRenderPassSubpassDependency {
-                src_pass: Some(0),
-                dst_pass: None,
-                src_access_mask: br::AccessFlags::COLOR_ATTACHMENT.write,
-                dst_access_mask: br::AccessFlags::MEMORY.read,
-                src_pipeline_stage_mask: br::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                dst_pipeline_stage_mask: br::PipelineStageFlags::TOP_OF_PIPE,
-            }],
-        },
-        e.graphics(),
-    );
     let mut backbuffer_resources = e
         .iter_back_buffers()
         .map(|x| LocalImageView {
@@ -162,21 +134,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             device: e.graphics().device().clone(),
         })
         .collect::<Vec<_>>();
-    let mut framebuffers = backbuffer_resources
-        .iter()
-        .map(|b| {
-            br::FramebufferObject::new(
-                e.graphics_device().clone(),
-                &br::FramebufferCreateInfo::new(
-                    &renderpass.object,
-                    &[b.as_transparent_ref()],
-                    screen_size.0,
-                    screen_size.1,
-                ),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .expect("Bind Framebuffer");
 
     let engine_parameters_descriptor_set_layout = br::DescriptorSetLayoutObject::new(
         e.graphics().device().clone(),
@@ -251,7 +208,9 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                             }
                             render_cb_valid = false;
                         }
-                        drop(framebuffers);
+                        for x in backbuffer_resources.iter() {
+                            framebuffer_store.discard_for_image_view(x);
+                        }
                         drop(backbuffer_resources);
 
                         e.resize_presenter_backbuffers(new_size);
@@ -279,21 +238,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                                 device: e.graphics().device().clone(),
                             })
                             .collect();
-                        framebuffers = backbuffer_resources
-                            .iter()
-                            .map(|b| {
-                                br::FramebufferObject::new(
-                                    e.graphics_device().clone(),
-                                    &br::FramebufferCreateInfo::new(
-                                        &renderpass.object,
-                                        &[b.as_transparent_ref()],
-                                        new_size.0,
-                                        new_size.1,
-                                    ),
-                                )
-                            })
-                            .collect::<Result<Vec<_>, _>>()
-                            .expect("Bind Framebuffers");
 
                         continue;
                     }
@@ -459,139 +403,24 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 staging_scratch_buffer.clear();
 
                 if !render_cb_valid {
-                    eprintln!(
-                        "ordered render entities: {:?}",
-                        object_data_storage.ordered_render_entities
+                    populate_render_commands(
+                        &mut render_cb,
+                        e.graphics(),
+                        &object_data_storage,
+                        &runtime_asset_manager,
+                        &mut render_pass_store,
+                        &mut framebuffer_store,
+                        &backbuffer_resources,
+                        e.back_buffer_format(),
+                        e.requesting_back_buffer_layout().0,
+                        &mut pipeline_storage,
+                        &mut shader_pipeline_layout_storage,
+                        &engine_parameters_descriptor_set_layout,
+                        &mut material_descriptor_storage,
+                        camera_params0,
+                        object_params0,
+                        camera_object,
                     );
-
-                    #[allow(unused_variables)]
-                    for (n, (mut cb, fb)) in render_cb.iter_mut().zip(&framebuffers).enumerate() {
-                        #[cfg(feature = "debug")]
-                        e.graphics()
-                            .device()
-                            .set_object_name(
-                                &cb,
-                                &std::ffi::CString::new(format!("Primary Render Commands #{n}"))
-                                    .expect("invalid sequence?"),
-                            )
-                            .expect("Failed to set render cb name");
-
-                        let mut rec = unsafe {
-                            cb.begin(&br::CommandBufferBeginInfo::new())
-                                .expect("render_cb.begin")
-                        };
-
-                        rec = rec.begin_render_pass(
-                            &br::RenderPassBeginInfo::new(
-                                &renderpass,
-                                fb,
-                                br::Extent2D::from(screen_size).into_rect(br::Offset2D::ZERO),
-                                &[br::ClearValue::color([0.0; 4])],
-                            ),
-                            br::SubpassContents::Inline,
-                        );
-
-                        // TODO: batching / minimize state changes
-                        for (_, xs) in &object_data_storage.ordered_render_entities {
-                            for &entity in xs {
-                                let Some(rd) = object_data_storage.get_render_data(entity).as_ref()
-                                else {
-                                    continue;
-                                };
-
-                                let mat_ref = runtime_asset_manager
-                                    .get_typed(&rd.material)
-                                    .expect("invalid material ref");
-                                let shader_ref = runtime_asset_manager
-                                    .get_typed(&mat_ref.shader)
-                                    .expect("invalid shader ref");
-                                let gp = pipeline_storage.query(
-                                    rd.material,
-                                    rd.mesh,
-                                    object_data_storage
-                                        .get_camera(camera_object)
-                                        .expect("no camera?"),
-                                    renderpass.subpass(0),
-                                    e.graphics(),
-                                    &runtime_asset_manager,
-                                    &engine_parameters_descriptor_set_layout,
-                                    &mut material_descriptor_storage,
-                                    &mut shader_pipeline_layout_storage,
-                                );
-                                let pl = shader_pipeline_layout_storage.query(
-                                    mat_ref.shader,
-                                    e.graphics(),
-                                    &&engine_parameters_descriptor_set_layout,
-                                    &runtime_asset_manager,
-                                    &mut material_descriptor_storage,
-                                );
-
-                                let plane_mesh_ref = runtime_asset_manager
-                                    .get_typed(&rd.mesh)
-                                    .expect("invalid ref");
-                                let plane_mesh = StandardMesh {
-                                    vertex_buffers: plane_mesh_ref
-                                        .vertex_streams
-                                        .iter()
-                                        .map(|s| {
-                                            RangedBuffer::from_offset_length(
-                                                &plane_mesh_ref.gfx_resource,
-                                                s.buffer_offset as _,
-                                                (s.buffer_stride * plane_mesh_ref.vertex_count)
-                                                    as _,
-                                            )
-                                        })
-                                        .collect(),
-                                    vertex_count: plane_mesh_ref.vertex_count,
-                                };
-
-                                rec = rec
-                                    .bind_pipeline(br::PipelineBindPoint::Graphics, &gp)
-                                    .bind_descriptor_sets(
-                                        br::PipelineBindPoint::Graphics,
-                                        &pl,
-                                        0,
-                                        &[camera_params0, object_params0],
-                                        &[0, 0],
-                                    )
-                                    .bind_descriptor_sets(
-                                        br::PipelineBindPoint::Graphics,
-                                        &pl,
-                                        shader_ref.material_vk_descriptor_set_first_index,
-                                        &rd.material_property_block.descriptor_sets,
-                                        &[],
-                                    );
-                                rec = rec.bind_vertex_buffers(
-                                    0,
-                                    &plane_mesh_ref
-                                        .vertex_streams
-                                        .iter()
-                                        .map(|_| plane_mesh_ref.gfx_resource.as_transparent_ref())
-                                        .collect::<Vec<_>>(),
-                                    &plane_mesh_ref
-                                        .vertex_streams
-                                        .iter()
-                                        .map(|x| x.buffer_offset as _)
-                                        .collect::<Vec<_>>(),
-                                );
-                                if let Some(ref index) = plane_mesh_ref.index {
-                                    rec = rec
-                                        .bind_index_buffer(
-                                            &plane_mesh_ref.gfx_resource,
-                                            index.buffer_offset as _,
-                                            index.r#type.into_vk(),
-                                        )
-                                        .draw_indexed(plane_mesh_ref.vertex_count, 1, 0, 0, 0);
-                                } else {
-                                    rec = rec.draw(plane_mesh_ref.vertex_count, 1, 0, 0);
-                                }
-                            }
-                        }
-
-                        rec = rec.end_render_pass();
-                        rec.end().expect("render_cb.end");
-                    }
-
                     render_cb_valid = true;
                 }
 
@@ -619,7 +448,9 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     }
                     render_cb_valid = false;
                 }
-                drop(framebuffers);
+                for x in backbuffer_resources.iter() {
+                    framebuffer_store.discard_for_image_view(x);
+                }
                 drop(backbuffer_resources);
 
                 e.resize_presenter_backbuffers(new_size);
@@ -647,21 +478,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         device: e.graphics().device().clone(),
                     })
                     .collect();
-                framebuffers = backbuffer_resources
-                    .iter()
-                    .map(|b| {
-                        br::FramebufferObject::new(
-                            e.graphics_device().clone(),
-                            &br::FramebufferCreateInfo::new(
-                                &renderpass.object,
-                                &[b.as_transparent_ref()],
-                                new_size.0,
-                                new_size.1,
-                            ),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .expect("Bind Framebuffers");
             }
         }
     }
@@ -671,6 +487,184 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         staging_scratch_buffer.drop(e.graphics());
         material_descriptor_storage.drop(e.graphics());
         object_data_storage.drop(e.graphics());
+    }
+}
+
+fn populate_render_commands(
+    cb: &mut CommandBundle<peridot::VulkanGfx>,
+    gfx: &peridot::Graphics,
+    object_data_storage: &ObjectDataStorage,
+    asset_mgr: &RuntimeAssetManager,
+    render_pass_store: &mut VulkanGfxRenderPassStore,
+    framebuffer_store: &mut VulkanGfxFramebufferStorage,
+    backbuffer_images: &[LocalImageView],
+    backbuffer_format: br::Format,
+    backbuffer_fin_layout: br::ImageLayout,
+    pipeline_storage: &mut VulkanGfxGraphicsPipelineStore,
+    pipeline_layout_storage: &mut PipelineLayoutStorage,
+    engine_parameters_descriptor_set_layout: &br::DescriptorSetLayoutObject<peridot::VulkanGfx>,
+    material_descriptor_storage: &mut MaterialDescriptorStorage,
+    camera_params0: br::DescriptorSet,
+    object_params0: br::DescriptorSet,
+    camera_object: EntityHandle,
+) {
+    #[allow(unused_variables)]
+    for (n, (mut cb, bb)) in cb.iter_mut().zip(backbuffer_images).enumerate() {
+        #[cfg(feature = "debug")]
+        e.graphics()
+            .device()
+            .set_object_name(
+                &cb,
+                &std::ffi::CString::new(format!("Primary Render Commands #{n}"))
+                    .expect("invalid sequence?"),
+            )
+            .expect("Failed to set render cb name");
+
+        let mut rec = unsafe {
+            cb.begin(&br::CommandBufferBeginInfo::new())
+                .expect("render_cb.begin")
+        };
+
+        let screen_size = object_data_storage
+            .get_camera(camera_object)
+            .expect("no camera?")
+            .output_size;
+        // TODO: defined by camera(composite graph)
+        let render_pass = render_pass_store.query(
+            VulkanGfxRenderPassShape {
+                attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
+                    format: backbuffer_format,
+                    layout: backbuffer_fin_layout.from_undefined(),
+                    load_op: br::LoadOp::Clear,
+                    store_op: br::StoreOp::Store,
+                    stencil_load_op: br::LoadOp::DontCare,
+                    stencil_store_op: br::StoreOp::DontCare,
+                }],
+                subpass_descriptions: vec![VulkanGfxRenderPassSubpassDescription {
+                    color_attachments: vec![br::AttachmentReference::new(
+                        0,
+                        br::ImageLayout::ColorAttachmentOpt,
+                    )],
+                    ..Default::default()
+                }],
+                subpass_dependencies: vec![VulkanGfxRenderPassSubpassDependency {
+                    src_pass: Some(0),
+                    dst_pass: None,
+                    src_access_mask: br::AccessFlags::COLOR_ATTACHMENT.write,
+                    dst_access_mask: br::AccessFlags::MEMORY.read,
+                    src_pipeline_stage_mask: br::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    dst_pipeline_stage_mask: br::PipelineStageFlags::TOP_OF_PIPE,
+                }],
+            },
+            gfx,
+        );
+        let framebuffer =
+            framebuffer_store.query(render_pass, vec![bb], screen_size.0, screen_size.1, gfx);
+        rec = rec.begin_render_pass(
+            &br::RenderPassBeginInfo::new(
+                render_pass,
+                framebuffer,
+                br::Extent2D::from(screen_size).into_rect(br::Offset2D::ZERO),
+                &[br::ClearValue::color([0.0; 4])],
+            ),
+            br::SubpassContents::Inline,
+        );
+
+        // TODO: batching / minimize state changes
+        for (_, xs) in &object_data_storage.ordered_render_entities {
+            for &entity in xs {
+                let Some(rd) = object_data_storage.get_render_data(entity).as_ref() else {
+                    continue;
+                };
+
+                let mat_ref = asset_mgr
+                    .get_typed(&rd.material)
+                    .expect("invalid material ref");
+                let shader_ref = asset_mgr
+                    .get_typed(&mat_ref.shader)
+                    .expect("invalid shader ref");
+                let gp = pipeline_storage.query(
+                    rd.material,
+                    rd.mesh,
+                    object_data_storage
+                        .get_camera(camera_object)
+                        .expect("no camera?"),
+                    render_pass.subpass(0),
+                    gfx,
+                    asset_mgr,
+                    engine_parameters_descriptor_set_layout,
+                    material_descriptor_storage,
+                    pipeline_layout_storage,
+                );
+                let pl = pipeline_layout_storage.query(
+                    mat_ref.shader,
+                    gfx,
+                    engine_parameters_descriptor_set_layout,
+                    asset_mgr,
+                    material_descriptor_storage,
+                );
+
+                let plane_mesh_ref = asset_mgr.get_typed(&rd.mesh).expect("invalid ref");
+                let plane_mesh = StandardMesh {
+                    vertex_buffers: plane_mesh_ref
+                        .vertex_streams
+                        .iter()
+                        .map(|s| {
+                            RangedBuffer::from_offset_length(
+                                &plane_mesh_ref.gfx_resource,
+                                s.buffer_offset as _,
+                                (s.buffer_stride * plane_mesh_ref.vertex_count) as _,
+                            )
+                        })
+                        .collect(),
+                    vertex_count: plane_mesh_ref.vertex_count,
+                };
+
+                rec = rec
+                    .bind_pipeline(br::PipelineBindPoint::Graphics, &gp)
+                    .bind_descriptor_sets(
+                        br::PipelineBindPoint::Graphics,
+                        &pl,
+                        0,
+                        &[camera_params0, object_params0],
+                        &[0, 0],
+                    )
+                    .bind_descriptor_sets(
+                        br::PipelineBindPoint::Graphics,
+                        &pl,
+                        shader_ref.material_vk_descriptor_set_first_index,
+                        &rd.material_property_block.descriptor_sets,
+                        &[],
+                    );
+                rec = rec.bind_vertex_buffers(
+                    0,
+                    &plane_mesh_ref
+                        .vertex_streams
+                        .iter()
+                        .map(|_| plane_mesh_ref.gfx_resource.as_transparent_ref())
+                        .collect::<Vec<_>>(),
+                    &plane_mesh_ref
+                        .vertex_streams
+                        .iter()
+                        .map(|x| x.buffer_offset as _)
+                        .collect::<Vec<_>>(),
+                );
+                if let Some(ref index) = plane_mesh_ref.index {
+                    rec = rec
+                        .bind_index_buffer(
+                            &plane_mesh_ref.gfx_resource,
+                            index.buffer_offset as _,
+                            index.r#type.into_vk(),
+                        )
+                        .draw_indexed(plane_mesh_ref.vertex_count, 1, 0, 0, 0);
+                } else {
+                    rec = rec.draw(plane_mesh_ref.vertex_count, 1, 0, 0);
+                }
+            }
+        }
+
+        rec = rec.end_render_pass();
+        rec.end().expect("render_cb.end");
     }
 }
 
@@ -811,6 +805,83 @@ impl VulkanGfxRenderPassStore {
                         .collect(),
                 }
             })
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub struct VulkanGfxFramebufferKey {
+    render_pass: br::vk::VkRenderPass,
+    images: Vec<br::vk::VkImageView>,
+}
+
+pub struct PeridotVulkanGfxFramebuffer {
+    gfx: peridot::VulkanGfx,
+    handle: br::vk::VkFramebuffer,
+}
+impl Drop for PeridotVulkanGfxFramebuffer {
+    fn drop(&mut self) {
+        drop(unsafe { br::FramebufferObject::manage(self.handle, &self.gfx) });
+    }
+}
+impl br::VkHandle for PeridotVulkanGfxFramebuffer {
+    type Handle = br::vk::VkFramebuffer;
+
+    #[inline(always)]
+    fn native_ptr(&self) -> Self::Handle {
+        self.handle
+    }
+}
+impl br::Framebuffer for PeridotVulkanGfxFramebuffer {}
+
+pub struct VulkanGfxFramebufferStorage {
+    objects: HashMap<VulkanGfxFramebufferKey, PeridotVulkanGfxFramebuffer>,
+}
+impl VulkanGfxFramebufferStorage {
+    pub fn new() -> Self {
+        Self {
+            objects: HashMap::new(),
+        }
+    }
+
+    pub fn query(
+        &mut self,
+        render_pass: &PeridotVulkanGfxNativeRenderPass,
+        images: Vec<impl br::VkHandle<Handle = br::vk::VkImageView>>,
+        width: u32,
+        height: u32,
+        gfx: &peridot::Graphics,
+    ) -> &PeridotVulkanGfxFramebuffer {
+        self.objects
+            .entry(VulkanGfxFramebufferKey {
+                render_pass: render_pass.native_ptr(),
+                images: images.into_iter().map(|x| x.native_ptr()).collect(),
+            })
+            .or_insert_with_key(|k| {
+                let (h, d) = br::FramebufferObject::new(
+                    gfx.device().clone(),
+                    &br::FramebufferCreateInfo::new(
+                        br::VkHandleRef::from_raw_ref(&k.render_pass),
+                        &k.images
+                            .iter()
+                            .map(|&x| unsafe { br::VkHandleRef::dangling(x) })
+                            .collect::<Vec<_>>(),
+                        width,
+                        height,
+                    ),
+                )
+                .expect("framebuffer.create")
+                .unmanage();
+
+                PeridotVulkanGfxFramebuffer { handle: h, gfx: d }
+            })
+    }
+
+    pub fn discard_for_image_view(
+        &mut self,
+        image: &(impl br::VkHandle<Handle = br::vk::VkImageView> + ?Sized),
+    ) {
+        let target = image.native_ptr();
+        self.objects.retain(|k, _| !k.images.contains(&target));
     }
 }
 
