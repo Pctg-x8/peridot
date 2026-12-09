@@ -464,42 +464,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         object_data_storage.ordered_render_entities
                     );
 
-                    let mut main_camera_graphic_workflow =
-                        GraphicWorkflowBuilder::new(TextureResourceDescriptor {
-                            width: object_data_storage
-                                .get_camera(camera_object)
-                                .expect("no camera")
-                                .output_size
-                                .0,
-                            height: object_data_storage
-                                .get_camera(camera_object)
-                                .expect("no camera")
-                                .output_size
-                                .1,
-                            depth: 1,
-                            format: match e.back_buffer_format() {
-                                x if x == br::vk::VK_FORMAT_R8G8B8A8_UNORM => {
-                                    peridot::PixelFormat::RGBA32
-                                }
-                                x if x == br::vk::VK_FORMAT_R8G8B8A8_SRGB => {
-                                    peridot::PixelFormat::RGBA32_SRGB
-                                }
-                                x if x == br::vk::VK_FORMAT_B8G8R8A8_UNORM => {
-                                    peridot::PixelFormat::BGRA32
-                                }
-                                x if x == br::vk::VK_FORMAT_B8G8R8A8_SRGB => {
-                                    peridot::PixelFormat::BGRA32_SRGB
-                                }
-                                _ => unimplemented!(),
-                            },
-                        });
-                    ObjectStorageRenderWorkflow::new(
-                        &mut main_camera_graphic_workflow,
-                        &object_data_storage,
-                    );
-                    // TODO: build commands and render passes from workflow builder
-                    drop(main_camera_graphic_workflow);
-
                     #[allow(unused_variables)]
                     for (n, (mut cb, fb)) in render_cb.iter_mut().zip(&framebuffers).enumerate() {
                         #[cfg(feature = "debug")]
