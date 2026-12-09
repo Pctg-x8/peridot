@@ -88,6 +88,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         },
         (1.0f32..10.0f32).into(),
         final_rt.size(),
+        0,
     );
     {
         let tf = object_data_storage.modify_transform(camera_object);
@@ -372,7 +373,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         &mut material_descriptor_storage,
                         camera_params0,
                         object_params0,
-                        camera_object,
                     );
                     render_cb_valid = true;
                 }
@@ -480,7 +480,6 @@ fn populate_render_commands(
     material_descriptor_storage: &mut MaterialDescriptorStorage,
     camera_params0: br::DescriptorSet,
     object_params0: br::DescriptorSet,
-    camera_object: EntityHandle,
 ) {
     #[allow(unused_variables)]
     for (n, (mut cb, bb)) in cb.iter_mut().zip(&final_rt.image_views).enumerate() {
@@ -499,145 +498,144 @@ fn populate_render_commands(
                 .expect("render_cb.begin")
         };
 
-        let screen_size = object_data_storage
-            .get_camera(camera_object)
-            .expect("no camera?")
-            .output_size;
-        // TODO: defined by camera(composite graph)
-        let render_pass = render_pass_store.query(
-            VulkanGfxRenderPassShape {
-                attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
-                    format: final_rt.format,
-                    layout: backbuffer_fin_layout.from_undefined(),
-                    load_op: br::LoadOp::Clear,
-                    store_op: br::StoreOp::Store,
-                    stencil_load_op: br::LoadOp::DontCare,
-                    stencil_store_op: br::StoreOp::DontCare,
-                }],
-                subpass_descriptions: vec![VulkanGfxRenderPassSubpassDescription {
-                    color_attachments: vec![br::AttachmentReference::new(
-                        0,
-                        br::ImageLayout::ColorAttachmentOpt,
-                    )],
-                    ..Default::default()
-                }],
-                subpass_dependencies: vec![VulkanGfxRenderPassSubpassDependency {
-                    src_pass: Some(0),
-                    dst_pass: None,
-                    src_access_mask: br::AccessFlags::COLOR_ATTACHMENT.write,
-                    dst_access_mask: br::AccessFlags::MEMORY.read,
-                    src_pipeline_stage_mask: br::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                    dst_pipeline_stage_mask: br::PipelineStageFlags::TOP_OF_PIPE,
-                }],
-            },
-            gfx,
-        );
-        let framebuffer =
-            framebuffer_store.query(render_pass, vec![bb], screen_size.0, screen_size.1, gfx);
-        rec = rec.begin_render_pass(
-            &br::RenderPassBeginInfo::new(
-                render_pass,
-                framebuffer,
-                br::Extent2D::from(screen_size).into_rect(br::Offset2D::ZERO),
-                &[br::ClearValue::color([0.0; 4])],
-            ),
-            br::SubpassContents::Inline,
-        );
+        for &camera_handle in object_data_storage.ordered_cameras.values().flatten() {
+            let camera = object_data_storage.get_camera_direct(camera_handle);
+            let screen_size = camera.output_size;
+            // TODO: defined by camera(composite graph)
+            let render_pass = render_pass_store.query(
+                VulkanGfxRenderPassShape {
+                    attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
+                        format: final_rt.format,
+                        layout: backbuffer_fin_layout.from_undefined(),
+                        load_op: br::LoadOp::Clear,
+                        store_op: br::StoreOp::Store,
+                        stencil_load_op: br::LoadOp::DontCare,
+                        stencil_store_op: br::StoreOp::DontCare,
+                    }],
+                    subpass_descriptions: vec![VulkanGfxRenderPassSubpassDescription {
+                        color_attachments: vec![br::AttachmentReference::new(
+                            0,
+                            br::ImageLayout::ColorAttachmentOpt,
+                        )],
+                        ..Default::default()
+                    }],
+                    subpass_dependencies: vec![VulkanGfxRenderPassSubpassDependency {
+                        src_pass: Some(0),
+                        dst_pass: None,
+                        src_access_mask: br::AccessFlags::COLOR_ATTACHMENT.write,
+                        dst_access_mask: br::AccessFlags::MEMORY.read,
+                        src_pipeline_stage_mask: br::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        dst_pipeline_stage_mask: br::PipelineStageFlags::TOP_OF_PIPE,
+                    }],
+                },
+                gfx,
+            );
+            let framebuffer =
+                framebuffer_store.query(render_pass, vec![bb], screen_size.0, screen_size.1, gfx);
+            rec = rec.begin_render_pass(
+                &br::RenderPassBeginInfo::new(
+                    render_pass,
+                    framebuffer,
+                    br::Extent2D::from(screen_size).into_rect(br::Offset2D::ZERO),
+                    &[br::ClearValue::color([0.0; 4])],
+                ),
+                br::SubpassContents::Inline,
+            );
 
-        // TODO: batching / minimize state changes
-        for (_, xs) in &object_data_storage.ordered_render_entities {
-            for &entity in xs {
-                let Some(rd) = object_data_storage.get_render_data(entity).as_ref() else {
-                    continue;
-                };
+            // TODO: batching / minimize state changes
+            // TODO: filtering by camera
+            for (_, xs) in &object_data_storage.ordered_render_entities {
+                for &entity in xs {
+                    let Some(rd) = object_data_storage.get_render_data(entity).as_ref() else {
+                        continue;
+                    };
 
-                let mat_ref = asset_mgr
-                    .get_typed(&rd.material)
-                    .expect("invalid material ref");
-                let shader_ref = asset_mgr
-                    .get_typed(&mat_ref.shader)
-                    .expect("invalid shader ref");
-                let gp = pipeline_storage.query(
-                    rd.material,
-                    rd.mesh,
-                    object_data_storage
-                        .get_camera(camera_object)
-                        .expect("no camera?"),
-                    render_pass.subpass(0),
-                    gfx,
-                    asset_mgr,
-                    engine_parameters_descriptor_set_layout,
-                    material_descriptor_storage,
-                    pipeline_layout_storage,
-                );
-                let pl = pipeline_layout_storage.query(
-                    mat_ref.shader,
-                    gfx,
-                    engine_parameters_descriptor_set_layout,
-                    asset_mgr,
-                    material_descriptor_storage,
-                );
-
-                let plane_mesh_ref = asset_mgr.get_typed(&rd.mesh).expect("invalid ref");
-                let plane_mesh = StandardMesh {
-                    vertex_buffers: plane_mesh_ref
-                        .vertex_streams
-                        .iter()
-                        .map(|s| {
-                            RangedBuffer::from_offset_length(
-                                &plane_mesh_ref.gfx_resource,
-                                s.buffer_offset as _,
-                                (s.buffer_stride * plane_mesh_ref.vertex_count) as _,
-                            )
-                        })
-                        .collect(),
-                    vertex_count: plane_mesh_ref.vertex_count,
-                };
-
-                rec = rec
-                    .bind_pipeline(br::PipelineBindPoint::Graphics, &gp)
-                    .bind_descriptor_sets(
-                        br::PipelineBindPoint::Graphics,
-                        &pl,
-                        0,
-                        &[camera_params0, object_params0],
-                        &[0, 0],
-                    )
-                    .bind_descriptor_sets(
-                        br::PipelineBindPoint::Graphics,
-                        &pl,
-                        shader_ref.material_vk_descriptor_set_first_index,
-                        &rd.material_property_block.descriptor_sets,
-                        &[],
+                    let mat_ref = asset_mgr
+                        .get_typed(&rd.material)
+                        .expect("invalid material ref");
+                    let shader_ref = asset_mgr
+                        .get_typed(&mat_ref.shader)
+                        .expect("invalid shader ref");
+                    let gp = pipeline_storage.query(
+                        rd.material,
+                        rd.mesh,
+                        camera,
+                        render_pass.subpass(0),
+                        gfx,
+                        asset_mgr,
+                        engine_parameters_descriptor_set_layout,
+                        material_descriptor_storage,
+                        pipeline_layout_storage,
                     );
-                rec = rec.bind_vertex_buffers(
-                    0,
-                    &plane_mesh_ref
-                        .vertex_streams
-                        .iter()
-                        .map(|_| plane_mesh_ref.gfx_resource.as_transparent_ref())
-                        .collect::<Vec<_>>(),
-                    &plane_mesh_ref
-                        .vertex_streams
-                        .iter()
-                        .map(|x| x.buffer_offset as _)
-                        .collect::<Vec<_>>(),
-                );
-                if let Some(ref index) = plane_mesh_ref.index {
+                    let pl = pipeline_layout_storage.query(
+                        mat_ref.shader,
+                        gfx,
+                        engine_parameters_descriptor_set_layout,
+                        asset_mgr,
+                        material_descriptor_storage,
+                    );
+
+                    let plane_mesh_ref = asset_mgr.get_typed(&rd.mesh).expect("invalid ref");
+                    let plane_mesh = StandardMesh {
+                        vertex_buffers: plane_mesh_ref
+                            .vertex_streams
+                            .iter()
+                            .map(|s| {
+                                RangedBuffer::from_offset_length(
+                                    &plane_mesh_ref.gfx_resource,
+                                    s.buffer_offset as _,
+                                    (s.buffer_stride * plane_mesh_ref.vertex_count) as _,
+                                )
+                            })
+                            .collect(),
+                        vertex_count: plane_mesh_ref.vertex_count,
+                    };
+
                     rec = rec
-                        .bind_index_buffer(
-                            &plane_mesh_ref.gfx_resource,
-                            index.buffer_offset as _,
-                            index.r#type.into_vk(),
+                        .bind_pipeline(br::PipelineBindPoint::Graphics, &gp)
+                        .bind_descriptor_sets(
+                            br::PipelineBindPoint::Graphics,
+                            &pl,
+                            0,
+                            &[camera_params0, object_params0],
+                            &[0, 0],
                         )
-                        .draw_indexed(plane_mesh_ref.vertex_count, 1, 0, 0, 0);
-                } else {
-                    rec = rec.draw(plane_mesh_ref.vertex_count, 1, 0, 0);
+                        .bind_descriptor_sets(
+                            br::PipelineBindPoint::Graphics,
+                            &pl,
+                            shader_ref.material_vk_descriptor_set_first_index,
+                            &rd.material_property_block.descriptor_sets,
+                            &[],
+                        );
+                    rec = rec.bind_vertex_buffers(
+                        0,
+                        &plane_mesh_ref
+                            .vertex_streams
+                            .iter()
+                            .map(|_| plane_mesh_ref.gfx_resource.as_transparent_ref())
+                            .collect::<Vec<_>>(),
+                        &plane_mesh_ref
+                            .vertex_streams
+                            .iter()
+                            .map(|x| x.buffer_offset as _)
+                            .collect::<Vec<_>>(),
+                    );
+                    if let Some(ref index) = plane_mesh_ref.index {
+                        rec = rec
+                            .bind_index_buffer(
+                                &plane_mesh_ref.gfx_resource,
+                                index.buffer_offset as _,
+                                index.r#type.into_vk(),
+                            )
+                            .draw_indexed(plane_mesh_ref.vertex_count, 1, 0, 0, 0);
+                    } else {
+                        rec = rec.draw(plane_mesh_ref.vertex_count, 1, 0, 0);
+                    }
                 }
             }
-        }
 
-        rec = rec.end_render_pass();
+            rec = rec.end_render_pass();
+        }
         rec.end().expect("render_cb.end");
     }
 }
@@ -1255,6 +1253,7 @@ pub struct CameraData {
     pub depth_range: core::range::Range<f32>,
     pub output_size: peridot_math::Vector2<u32>,
     pub graphic_device_camera_data_slot_index: Option<usize>,
+    pub order: i32,
 }
 
 #[repr(transparent)]
@@ -1735,10 +1734,12 @@ pub struct ObjectDataStorage {
     pub transforms: Vec<TransformData>,
     pub dirty_transform_handles: HashSet<TransformHandle>,
     pub cameras: Vec<CameraData>,
-    pub dirty_camera_handles: HashSet<CameraHandle>,
+    pub dirty_camera_handles: HashMap<CameraHandle, Option<i32>>,
     pub object_uniform_buffer: Vec<ObjectUniformBufferPage>,
     pub camera_parameter_manager: GraphicDeviceCameraParameterManager,
     pub dirty_render_data: HashMap<EntityHandle, Option<i32>>,
+    pub ordered_cameras: BTreeMap<i32, HashSet<CameraHandle>>,
+    pub dirty_ordered_camera: bool,
     pub ordered_render_entities: BTreeMap<i32, HashSet<EntityHandle>>,
     pub dirty_ordered_render_entities: bool,
 }
@@ -1760,10 +1761,12 @@ impl ObjectDataStorage {
             transforms: Vec::with_capacity(1024),
             dirty_transform_handles: HashSet::new(),
             cameras: Vec::with_capacity(8),
-            dirty_camera_handles: HashSet::new(),
+            dirty_camera_handles: HashMap::new(),
             object_uniform_buffer,
             camera_parameter_manager: GraphicDeviceCameraParameterManager::new(gfx, mm),
             dirty_render_data: HashMap::new(),
+            ordered_cameras: BTreeMap::new(),
+            dirty_ordered_camera: true,
             ordered_render_entities: BTreeMap::new(),
             dirty_ordered_render_entities: true,
         }
@@ -1847,12 +1850,18 @@ impl ObjectDataStorage {
         projection_method: peridot_math::ProjectionMethod,
         depth_range: core::range::Range<f32>,
         output_size: peridot_math::Vector2<u32>,
+        order: i32,
     ) {
         match self.entities[entity.0.get() - 1].camera {
             Some(c) => {
+                let before_order = self.cameras[c.0.get() - 1].order;
                 self.cameras[c.0.get() - 1].projection_method = projection_method;
                 self.cameras[c.0.get() - 1].depth_range = depth_range;
-                self.dirty_camera_handles.insert(c);
+                self.cameras[c.0.get() - 1].output_size = output_size;
+                self.cameras[c.0.get() - 1].order = order;
+                self.dirty_camera_handles
+                    .entry(c)
+                    .or_insert(Some(before_order));
             }
             None => {
                 // new camera
@@ -1862,11 +1871,14 @@ impl ObjectDataStorage {
                     depth_range,
                     output_size,
                     graphic_device_camera_data_slot_index: None,
+                    order,
                 });
                 let camera_handle =
                     CameraHandle(unsafe { NonZeroUsize::new_unchecked(self.cameras.len()) });
                 self.entities[entity.0.get() - 1].camera = Some(camera_handle);
-                self.dirty_camera_handles.insert(camera_handle);
+                self.dirty_camera_handles
+                    .entry(camera_handle)
+                    .or_insert(None);
             }
         }
     }
@@ -1875,6 +1887,10 @@ impl ObjectDataStorage {
         self.entities[entity.0.get() - 1]
             .camera
             .map(|x| &self.cameras[x.0.get() - 1])
+    }
+
+    pub fn get_camera_direct(&self, handle: CameraHandle) -> &CameraData {
+        &self.cameras[handle.0.get() - 1]
     }
 
     pub fn sync_graphic_device_data(
@@ -1896,7 +1912,9 @@ impl ObjectDataStorage {
 
             if let Some(h) = self.entities[transform.bound_entity.0.get() - 1].camera {
                 // update camera data(transform changed)
-                self.dirty_camera_handles.insert(h);
+                self.dirty_camera_handles
+                    .entry(h)
+                    .or_insert(Some(self.cameras[h.0.get() - 1].order));
             }
 
             if let Some(_) = self.entities[transform.bound_entity.0.get() - 1].render_data {
@@ -1914,7 +1932,7 @@ impl ObjectDataStorage {
             }
         }
 
-        for c in self.dirty_camera_handles.drain() {
+        for (c, before_order) in self.dirty_camera_handles.drain() {
             let camera = &mut self.cameras[c.0.get() - 1];
             let transform = &self.transforms[self.entities[camera.bound_entity.0.get() - 1]
                 .transform
@@ -1937,6 +1955,36 @@ impl ObjectDataStorage {
             extreq
                 .camera_uniform_copies
                 .push((uniform_offset, staging_offset));
+
+            match (before_order, camera.order) {
+                (Some(b), a) if b == a => { /* nop(no changes) */ }
+                (Some(b), a) => {
+                    // reorder
+                    let should_remove = if let Some(d) = self.ordered_cameras.get_mut(&b) {
+                        d.remove(&c);
+                        d.is_empty()
+                    } else {
+                        false
+                    };
+                    if should_remove {
+                        self.ordered_cameras.remove(&b);
+                    }
+
+                    self.ordered_cameras
+                        .entry(a)
+                        .or_insert_with(HashSet::new)
+                        .insert(c);
+                    self.dirty_ordered_camera = true;
+                }
+                (None, a) => {
+                    // added
+                    self.ordered_cameras
+                        .entry(a)
+                        .or_insert_with(HashSet::new)
+                        .insert(c);
+                    self.dirty_ordered_camera = true;
+                }
+            }
         }
 
         for (e, org_order) in self.dirty_render_data.drain() {
@@ -2040,7 +2088,10 @@ impl ObjectDataStorage {
             }
         }
 
-        if core::mem::replace(&mut self.dirty_ordered_render_entities, false) {
+        let dirty_ordered_render_entities =
+            core::mem::replace(&mut self.dirty_ordered_render_entities, false);
+        let dirty_ordered_camera = core::mem::replace(&mut self.dirty_ordered_camera, false);
+        if dirty_ordered_render_entities || dirty_ordered_camera {
             extreq.invalidate_render_commands = true;
         }
 
