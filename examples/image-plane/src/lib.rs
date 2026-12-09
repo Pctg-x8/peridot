@@ -44,8 +44,6 @@ impl br::VkHandle for LocalImageView {
 }
 
 pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinker>) {
-    let screen_size = e.back_buffer_size();
-
     let (bgm,): (PreloadedPlayableWav,) =
         futures_util::try_join!(e.load_async("bgm")).expect("asset loading");
 
@@ -64,6 +62,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let mut framebuffer_store = VulkanGfxFramebufferStorage::new();
     let mut shader_pipeline_layout_storage = PipelineLayoutStorage::new();
     let mut pipeline_storage = VulkanGfxGraphicsPipelineStore::new();
+
+    let mut final_rt = FinalRenderTarget::new(e);
 
     let plane_mesh = runtime_asset_manager.create(
         peridot::Primitive::uv_plane_centric_xy(1.0, 0.0),
@@ -87,7 +87,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             lens_shift: peridot_math::Vector2(0.0, 0.0),
         },
         (1.0f32..10.0f32).into(),
-        screen_size,
+        final_rt.size(),
     );
     {
         let tf = object_data_storage.modify_transform(camera_object);
@@ -111,29 +111,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             ),
             order_override: None,
         });
-
-    let mut update_cb =
-        CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
-
-    let mut backbuffer_resources = e
-        .iter_back_buffers()
-        .map(|x| LocalImageView {
-            handle: unsafe {
-                br::vkfn_wrapper::create_image_view(
-                    e.graphics().device().as_transparent_ref(),
-                    &br::ImageViewCreateInfo::new(
-                        &x,
-                        br::ImageSubresourceRange::new(br::AspectMask::COLOR, 0..1, 0..1),
-                        br::vk::VK_IMAGE_VIEW_TYPE_2D,
-                        e.back_buffer_format(),
-                    ),
-                    None,
-                )
-                .expect("Failed to create backbuffer view")
-            },
-            device: e.graphics().device().clone(),
-        })
-        .collect::<Vec<_>>();
 
     let engine_parameters_descriptor_set_layout = br::DescriptorSetLayoutObject::new(
         e.graphics().device().clone(),
@@ -177,6 +154,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             .update_descriptor_sets(&descriptor_writes, &[]);
     }
 
+    let mut update_cb =
+        CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
     let mut render_cb = CommandBundle::new(
         e.graphics(),
         CBSubmissionType::Graphics,
@@ -196,10 +175,9 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     Ok(fd) => fd,
                     Err(peridot::PrepareFrameError::FramebufferOutOfDate) => {
                         // resize and do nothing
-                        let new_size = e.back_buffer_size();
-
-                        e.wait_for_last_rendering_completion()
-                            .expect("Failed to wait last render completion");
+                        unsafe {
+                            e.graphics().device().wait().expect("device.wait");
+                        }
 
                         if render_cb_valid {
                             // invalidate render cb due to framebuffer recreation
@@ -208,37 +186,13 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                             }
                             render_cb_valid = false;
                         }
-                        for x in backbuffer_resources.iter() {
+                        for x in final_rt.image_views.iter() {
                             framebuffer_store.discard_for_image_view(x);
                         }
-                        drop(backbuffer_resources);
+                        drop(final_rt);
 
-                        e.resize_presenter_backbuffers(new_size);
-
-                        backbuffer_resources = e
-                            .iter_back_buffers()
-                            .map(|x| LocalImageView {
-                                handle: unsafe {
-                                    br::vkfn_wrapper::create_image_view(
-                                        e.graphics().device().as_transparent_ref(),
-                                        &br::ImageViewCreateInfo::new(
-                                            &x,
-                                            br::ImageSubresourceRange::new(
-                                                br::AspectMask::COLOR,
-                                                0..1,
-                                                0..1,
-                                            ),
-                                            br::vk::VK_IMAGE_VIEW_TYPE_2D,
-                                            e.back_buffer_format(),
-                                        ),
-                                        None,
-                                    )
-                                    .expect("Failed to create backbuffer view")
-                                },
-                                device: e.graphics().device().clone(),
-                            })
-                            .collect();
-
+                        e.resize_presenter_backbuffers(e.back_buffer_size());
+                        final_rt = FinalRenderTarget::new(e);
                         continue;
                     }
                 };
@@ -410,8 +364,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         &runtime_asset_manager,
                         &mut render_pass_store,
                         &mut framebuffer_store,
-                        &backbuffer_resources,
-                        e.back_buffer_format(),
+                        &final_rt,
                         e.requesting_back_buffer_layout().0,
                         &mut pipeline_storage,
                         &mut shader_pipeline_layout_storage,
@@ -449,36 +402,13 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     }
                     render_cb_valid = false;
                 }
-                for x in backbuffer_resources.iter() {
+                for x in final_rt.image_views.iter() {
                     framebuffer_store.discard_for_image_view(x);
                 }
-                drop(backbuffer_resources);
+                drop(final_rt);
 
                 e.resize_presenter_backbuffers(new_size);
-
-                backbuffer_resources = e
-                    .iter_back_buffers()
-                    .map(|x| LocalImageView {
-                        handle: unsafe {
-                            br::vkfn_wrapper::create_image_view(
-                                e.graphics().device().as_transparent_ref(),
-                                &br::ImageViewCreateInfo::new(
-                                    &x,
-                                    br::ImageSubresourceRange::new(
-                                        br::AspectMask::COLOR,
-                                        0..1,
-                                        0..1,
-                                    ),
-                                    br::vk::VK_IMAGE_VIEW_TYPE_2D,
-                                    e.back_buffer_format(),
-                                ),
-                                None,
-                            )
-                            .expect("Failed to create backbuffer view")
-                        },
-                        device: e.graphics().device().clone(),
-                    })
-                    .collect();
+                final_rt = FinalRenderTarget::new(e);
             }
         }
     }
@@ -491,6 +421,50 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     }
 }
 
+pub struct FinalRenderTarget {
+    image_views: Vec<LocalImageView>,
+    format: br::Format,
+    width: u32,
+    height: u32,
+}
+impl FinalRenderTarget {
+    pub fn new(e: &peridot::Engine<impl peridot::NativeLinker>) -> Self {
+        let format = e.back_buffer_format();
+        let size = e.back_buffer_size();
+        let image_views = e
+            .iter_back_buffers()
+            .map(|bb| LocalImageView {
+                handle: unsafe {
+                    br::vkfn_wrapper::create_image_view(
+                        e.graphics().device().as_transparent_ref(),
+                        &br::ImageViewCreateInfo::new(
+                            &bb,
+                            br::ImageSubresourceRange::new(br::AspectMask::COLOR, 0..1, 0..1),
+                            br::vk::VK_IMAGE_VIEW_TYPE_2D,
+                            format,
+                        ),
+                        None,
+                    )
+                    .expect("final_rt.image_view.create")
+                },
+                device: e.graphics().device().clone(),
+            })
+            .collect::<Vec<_>>();
+
+        Self {
+            image_views,
+            format,
+            width: size.0,
+            height: size.1,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn size(&self) -> peridot_math::Vector2<u32> {
+        peridot_math::Vector2(self.width, self.height)
+    }
+}
+
 fn populate_render_commands(
     cb: &mut CommandBundle<peridot::VulkanGfx>,
     gfx: &peridot::Graphics,
@@ -498,8 +472,7 @@ fn populate_render_commands(
     asset_mgr: &RuntimeAssetManager,
     render_pass_store: &mut VulkanGfxRenderPassStore,
     framebuffer_store: &mut VulkanGfxFramebufferStorage,
-    backbuffer_images: &[LocalImageView],
-    backbuffer_format: br::Format,
+    final_rt: &FinalRenderTarget,
     backbuffer_fin_layout: br::ImageLayout,
     pipeline_storage: &mut VulkanGfxGraphicsPipelineStore,
     pipeline_layout_storage: &mut PipelineLayoutStorage,
@@ -510,7 +483,7 @@ fn populate_render_commands(
     camera_object: EntityHandle,
 ) {
     #[allow(unused_variables)]
-    for (n, (mut cb, bb)) in cb.iter_mut().zip(backbuffer_images).enumerate() {
+    for (n, (mut cb, bb)) in cb.iter_mut().zip(&final_rt.image_views).enumerate() {
         #[cfg(feature = "debug")]
         e.graphics()
             .device()
@@ -534,7 +507,7 @@ fn populate_render_commands(
         let render_pass = render_pass_store.query(
             VulkanGfxRenderPassShape {
                 attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
-                    format: backbuffer_format,
+                    format: final_rt.format,
                     layout: backbuffer_fin_layout.from_undefined(),
                     load_op: br::LoadOp::Clear,
                     store_op: br::StoreOp::Store,
