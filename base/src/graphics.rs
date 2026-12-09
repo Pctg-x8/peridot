@@ -389,14 +389,7 @@ impl VulkanGfx {
             std::process::abort();
         };
 
-        #[allow(unused_mut)]
-        let mut device_layers = Vec::new();
-        #[cfg(feature = "debug")]
-        if validation_layer_available {
-            device_layers.push(c"VK_LAYER_KHRONOS_validation".into());
-        }
-
-        tracing::debug!(?device_layers, ?device_extensions, "VkDevice setup");
+        tracing::debug!(?device_extensions, "VkDevice setup");
 
         enum Features<'r> {
             Standard(br::vk::VkPhysicalDeviceFeatures),
@@ -432,8 +425,7 @@ impl VulkanGfx {
             .iter()
             .map(|&x| x.into())
             .collect::<Vec<_>>();
-        let device_cinfo =
-            br::DeviceCreateInfo::new(&device_queues, &device_layers, &device_cinfo_extensions);
+        let device_cinfo = br::DeviceCreateInfo::new(&device_queues, &[], &device_cinfo_extensions);
         let device_cinfo = match features {
             Features::Standard(ref f) => device_cinfo.with_features(f),
             Features::Extendable(ref f) => device_cinfo.with_next(f),
