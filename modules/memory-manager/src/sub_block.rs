@@ -139,7 +139,7 @@ impl MemoryBlockSlabCacheFreeAreaManager {
             return Err(MemoryBlockSlabCacheFreeAreaAcquisitionFailure::TooLarge);
         }
 
-        let exact_match_block = self.free_block_index_by_chains[base_level as usize].pop();
+        let exact_match_block = self.free_block_index_by_chains[base_level].pop();
         if let Some(b) = exact_match_block {
             return Ok(b);
         }
@@ -150,7 +150,7 @@ impl MemoryBlockSlabCacheFreeAreaManager {
             .iter_mut()
             .enumerate()
             .find_map(|(n, x)| {
-                if n > base_level as usize {
+                if n > base_level {
                     x.pop().map(move |f| (n, f))
                 } else {
                     None

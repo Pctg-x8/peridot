@@ -730,6 +730,21 @@ impl VulkanGfx {
     pub unsafe fn load_function<F: br::vk::PFN>(&self) -> F {
         unsafe { br::vk::load_function_unconstrainted(&br::DeviceResolverImpl(self.0.device)) }
     }
+
+    pub fn extension_is_available(&self, name: &CStr) -> bool {
+        self.0.enabled_extension_names.contains(name)
+    }
+
+    #[inline(always)]
+    pub fn is_extension_available(&self, ext: &VulkanExtension) -> bool {
+        ext.promoted.is_some_and(|x| self.0.vk_version >= x)
+            || self.0.enabled_extension_names.contains(ext.name)
+    }
+
+    #[inline(always)]
+    pub fn vk_version(&self) -> &br::Version {
+        &self.0.vk_version
+    }
 }
 impl br::VkHandle for VulkanGfx {
     type Handle = br::vk::VkDevice;
@@ -1133,25 +1148,27 @@ impl Graphics {
         }
     }
 
+    #[inline(always)]
     pub const fn graphics_queue_family_index(&self) -> u32 {
         self.graphics_queue.family
     }
 
+    #[inline(always)]
     pub fn vk_extension_is_available(&self, name: &CStr) -> bool {
-        self.gfx_device.0.enabled_extension_names.contains(name)
+        self.gfx_device.extension_is_available(name)
     }
 
     #[inline(always)]
     pub fn is_extension_available(&self, ext: &VulkanExtension) -> bool {
-        ext.promoted
-            .is_some_and(|x| self.gfx_device.0.vk_version >= x)
-            || self.gfx_device.0.enabled_extension_names.contains(ext.name)
+        self.gfx_device.is_extension_available(ext)
     }
 
+    #[inline(always)]
     pub fn vk_version(&self) -> &br::Version {
-        &self.gfx_device.0.vk_version
+        self.gfx_device.vk_version()
     }
 
+    #[inline(always)]
     pub fn wait_operations(&mut self) -> br::Result<()> {
         unsafe { br::vkfn_wrapper::device_wait_idle(self.gfx_device.native_device_ref()) }
     }

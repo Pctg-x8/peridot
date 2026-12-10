@@ -5,7 +5,10 @@ use br::{Device, TypedVulkanSinkStructure, TypedVulkanStructure, VkHandle};
 use num_integer::Integer;
 #[allow(unused_imports)]
 use peridot::mthelper::DynamicMutabilityProvider;
-use peridot::mthelper::{make_shared_mutable_ref, SharedMutableRef};
+use peridot::{
+    mthelper::{make_shared_mutable_ref, SharedMutableRef},
+    VulkanExtension,
+};
 use resource_wrapper::BackingMemory;
 use slab::{MemoryBlockSlabCache, SLAB_ALLOC_BASE_SIZE};
 use sub_block::{MemoryBlockSlabCacheFreeAreaManager, SLAB_CACHE_FREE_MANAGER_BLOCK_SIZE};
@@ -321,7 +324,7 @@ struct MemoryRequirements {
     pub dedicated_allocation_preferred: bool,
 }
 impl MemoryRequirements {
-    pub unsafe fn query_for_buffer(e: &peridot::Graphics, buffer: br::vk::VkBuffer) -> Self {
+    pub unsafe fn query_for_buffer(e: &peridot::VulkanGfx, buffer: br::vk::VkBuffer) -> Self {
         if e.is_extension_available(&peridot::VulkanExtension::GET_MEMORY_REQUIREMENTS2_KHR) {
             // use extended
             let mut req = br::vk::VkMemoryRequirements2KHR::uninit_sink();
@@ -332,7 +335,7 @@ impl MemoryRequirements {
                     .write(sink_dedicated_alloc.as_mut_ptr().cast());
             }
 
-            e.device().get_buffer_memory_requirements2_khr(
+            e.get_buffer_memory_requirements2_khr(
                 &br::BufferMemoryRequirementsInfo2::new(br::VkHandleRef::from_raw_ref(&buffer)),
                 &mut req,
             );
@@ -361,7 +364,7 @@ impl MemoryRequirements {
         // use old
         let req = unsafe {
             br::vkfn_wrapper::get_buffer_memory_requirements(
-                e.device().as_transparent_ref(),
+                e.as_transparent_ref(),
                 br::VkHandleRef::dangling(buffer),
             )
         };
@@ -660,13 +663,13 @@ impl MemoryManager {
 
     pub fn allocate_device_local_buffer(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         desc: br::BufferCreateInfo,
     ) -> br::Result<Buffer> {
         let exact_size = desc.size();
         let o = TmpBuffer {
-            handle: br::vkfn_wrapper::create_buffer(e.device().as_transparent_ref(), &desc, None)?,
-            device: e.device().as_transparent_ref(),
+            handle: br::vkfn_wrapper::create_buffer(e.as_transparent_ref(), &desc, None)?,
+            device: e.as_transparent_ref(),
         };
 
         let req = unsafe { MemoryRequirements::query_for_buffer(e, o.handle) };
@@ -675,7 +678,7 @@ impl MemoryManager {
             .expect("no memory type index")
             .index;
 
-        let (memory, offset) = self.allocate_internal(e.device(), &req, memory_index, || {
+        let (memory, offset) = self.allocate_internal(e, &req, memory_index, || {
             if e.is_extension_available(&peridot::VulkanExtension::DEDICATED_ALLOCATION_KHR) {
                 tracing::info!("using dedicated allocation");
 
@@ -689,7 +692,7 @@ impl MemoryManager {
         let aligned_offset = align2_u64(offset, req.alignment);
         unsafe {
             br::vkfn_wrapper::bind_buffer_memory(
-                e.device().as_transparent_ref(),
+                e.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(o.handle),
                 br::VkHandleRef::dangling(memory.vk_handle()),
                 aligned_offset as _,
@@ -699,7 +702,7 @@ impl MemoryManager {
         let handle = o.unwrap_handle();
         Ok(Buffer {
             handle,
-            device: e.device().clone(),
+            device: e.clone(),
             memory_block: memory,
             requires_flushing: false,
             offset: aligned_offset,
@@ -710,7 +713,7 @@ impl MemoryManager {
 
     pub fn allocate_multiple_device_local_buffers<'r>(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         descs: impl IntoIterator<Item = br::BufferCreateInfo<'r>>,
     ) -> br::Result<Vec<Buffer>> {
         let descs = descs.into_iter();
@@ -722,15 +725,14 @@ impl MemoryManager {
         );
         for d in descs {
             exact_sizes.push(d.size());
-            let handle =
-                br::vkfn_wrapper::create_buffer(e.device().as_transparent_ref(), &d, None)?;
+            let handle = br::vkfn_wrapper::create_buffer(e.as_transparent_ref(), &d, None)?;
 
             let req = unsafe { MemoryRequirements::query_for_buffer(e, handle) };
             tracing::debug!("ReqMemoryMask: {:08x}", req.memory_type_bits);
             requirements.push(req);
             handles.push(TmpBuffer {
                 handle,
-                device: e.device().as_transparent_ref(),
+                device: e.as_transparent_ref(),
             });
         }
 
@@ -752,7 +754,7 @@ impl MemoryManager {
             );
 
             Some(make_shared_mutable_ref(br::DeviceMemoryObject::new(
-                e.device().clone(),
+                e.clone(),
                 &br::MemoryAllocateInfo::new(alloc_info.total_size, memory_index),
             )?))
         } else {
@@ -765,9 +767,9 @@ impl MemoryManager {
         );
         for (((handle, exact_size), mode), req) in handles
             .into_iter()
-            .zip(exact_sizes.into_iter())
-            .zip(alloc_info.allocation_modes.into_iter())
-            .zip(requirements.into_iter())
+            .zip(exact_sizes)
+            .zip(alloc_info.allocation_modes)
+            .zip(requirements)
         {
             match mode {
                 ObjectAllocationMode::Dedicated => {
@@ -791,7 +793,7 @@ impl MemoryManager {
                         memory_req = memory_req.with_next(x);
                     }
 
-                    let memory = br::DeviceMemoryObject::new(e.device().clone(), &memory_req)?;
+                    let memory = br::DeviceMemoryObject::new(e.clone(), &memory_req)?;
 
                     let handle = handle.unwrap_handle();
                     binding_info.push(unsafe {
@@ -805,7 +807,7 @@ impl MemoryManager {
                     });
                     bound_objects.push(Buffer {
                         handle,
-                        device: e.device().clone(),
+                        device: e.clone(),
                         memory_block: BackingMemory::Native(memory),
                         requires_flushing: false,
                         offset: 0,
@@ -829,7 +831,7 @@ impl MemoryManager {
                         });
                         bound_objects.push(Buffer {
                             handle,
-                            device: e.device().clone(),
+                            device: e.clone(),
                             memory_block: BackingMemory::NativeShared(combined.clone()),
                             requires_flushing: false,
                             offset,
@@ -839,7 +841,7 @@ impl MemoryManager {
                     } else {
                         // normal small allocation
                         let (memory, offset) =
-                            self.allocate_internal(e.device(), &req, memory_index, || {
+                            self.allocate_internal(e, &req, memory_index, || {
                                 unreachable!("no dedicated allocation must occurs!")
                             })?;
                         // TODO: 強制アラインメント(VkMemoryRequirements::sizeがアラインメント調整用パディングを含んでいる前提
@@ -858,7 +860,7 @@ impl MemoryManager {
                         });
                         bound_objects.push(Buffer {
                             handle,
-                            device: e.device().clone(),
+                            device: e.clone(),
                             memory_block: memory,
                             requires_flushing: false,
                             offset: aligned_offset,
@@ -876,7 +878,7 @@ impl MemoryManager {
 
     pub fn allocate_device_local_buffer_array<const N: usize>(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         descs: [br::BufferCreateInfo; N],
     ) -> br::Result<[Buffer; N]> {
         self.allocate_multiple_device_local_buffers(e, descs)
@@ -891,7 +893,8 @@ impl MemoryManager {
     ) -> br::Result<(Buffer, Vec<u64>)> {
         let mut bp = peridot::BufferPrealloc::new(e);
         let offsets = contents.into_iter().map(|c| bp.add(c)).collect::<Vec<_>>();
-        let obj = self.allocate_device_local_buffer(e, bp.build_desc().with_usage(add_usage))?;
+        let obj =
+            self.allocate_device_local_buffer(e.device(), bp.build_desc().with_usage(add_usage))?;
 
         Ok((obj, offsets))
     }
@@ -907,7 +910,8 @@ impl MemoryManager {
         for (o, c) in offsets.iter_mut().zip(contents.iter()) {
             *o = bp.add(*c);
         }
-        let obj = self.allocate_device_local_buffer(e, bp.build_desc().with_usage(add_usage))?;
+        let obj =
+            self.allocate_device_local_buffer(e.device(), bp.build_desc().with_usage(add_usage))?;
 
         Ok((obj, offsets))
     }
@@ -946,13 +950,13 @@ impl MemoryManager {
 
     pub fn allocate_upload_buffer(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         desc: br::BufferCreateInfo,
     ) -> br::Result<Buffer> {
         let exact_size = desc.size();
         let o = TmpBuffer {
-            handle: br::vkfn_wrapper::create_buffer(e.device().as_transparent_ref(), &desc, None)?,
-            device: e.device().as_transparent_ref(),
+            handle: br::vkfn_wrapper::create_buffer(e.as_transparent_ref(), &desc, None)?,
+            device: e.as_transparent_ref(),
         };
 
         let req = unsafe { MemoryRequirements::query_for_buffer(e, o.handle) };
@@ -961,22 +965,21 @@ impl MemoryManager {
             .expect("no memory type index");
         let requires_flushing = !memory_type.is_coherent;
 
-        let (memory, offset) =
-            self.allocate_internal(e.device(), &req, memory_type.index, || {
-                if e.is_extension_available(&peridot::VulkanExtension::DEDICATED_ALLOCATION_KHR) {
-                    tracing::info!("using dedicated allocation");
+        let (memory, offset) = self.allocate_internal(e, &req, memory_type.index, || {
+            if e.is_extension_available(&peridot::VulkanExtension::DEDICATED_ALLOCATION_KHR) {
+                tracing::info!("using dedicated allocation");
 
-                    Some(br::MemoryDedicatedAllocateInfo::for_buffer(&o))
-                } else {
-                    None
-                }
-            })?;
+                Some(br::MemoryDedicatedAllocateInfo::for_buffer(&o))
+            } else {
+                None
+            }
+        })?;
         // TODO: 強制アラインメント(VkMemoryRequirements::sizeがアラインメント調整用パディングを含んでいる前提
         // この前提が崩れることがあったら考え直す)
         let aligned_offset = align2_u64(offset, req.alignment);
         unsafe {
             br::vkfn_wrapper::bind_buffer_memory(
-                e.device().as_transparent_ref(),
+                e.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(o.handle),
                 br::VkHandleRef::dangling(memory.vk_handle()),
                 aligned_offset as _,
@@ -986,7 +989,7 @@ impl MemoryManager {
         let handle = o.unwrap_handle();
         Ok(Buffer {
             handle,
-            device: e.device().clone(),
+            device: e.clone(),
             memory_block: memory,
             requires_flushing,
             offset: aligned_offset,
@@ -997,7 +1000,7 @@ impl MemoryManager {
 
     pub fn allocate_multiple_upload_buffers<'r>(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         descs: impl IntoIterator<Item = br::BufferCreateInfo<'r>>,
     ) -> br::Result<Vec<Buffer>> {
         let descs = descs.into_iter();
@@ -1010,8 +1013,8 @@ impl MemoryManager {
         for d in descs {
             exact_sizes.push(d.size());
             let object = TmpBuffer {
-                handle: br::vkfn_wrapper::create_buffer(e.device().as_transparent_ref(), &d, None)?,
-                device: e.device().as_transparent_ref(),
+                handle: br::vkfn_wrapper::create_buffer(e.as_transparent_ref(), &d, None)?,
+                device: e.as_transparent_ref(),
             };
             let req = unsafe { MemoryRequirements::query_for_buffer(e, object.handle) };
 
@@ -1035,7 +1038,7 @@ impl MemoryManager {
             );
 
             Some(make_shared_mutable_ref(br::DeviceMemoryObject::new(
-                e.device().clone(),
+                e.clone(),
                 &br::MemoryAllocateInfo::new(alloc_info.total_size, memory_index),
             )?))
         } else {
@@ -1048,9 +1051,9 @@ impl MemoryManager {
         );
         for (((object, exact_size), mode), req) in objects
             .into_iter()
-            .zip(exact_sizes.into_iter())
-            .zip(alloc_info.allocation_modes.into_iter())
-            .zip(requirements.into_iter())
+            .zip(exact_sizes)
+            .zip(alloc_info.allocation_modes)
+            .zip(requirements)
         {
             match mode {
                 ObjectAllocationMode::Dedicated => {
@@ -1062,19 +1065,18 @@ impl MemoryManager {
                     let requires_flushing = !memory_type.is_coherent;
 
                     let mut memory_req = br::MemoryAllocateInfo::new(req.size, memory_type.index);
-                    let dedicated_allocate_info = if e
-                        .is_extension_available(&peridot::VulkanExtension::DEDICATED_ALLOCATION_KHR)
-                    {
-                        Some(br::MemoryDedicatedAllocateInfo::for_buffer(&object))
-                    } else {
-                        None
-                    };
+                    let dedicated_allocate_info =
+                        if e.is_extension_available(&VulkanExtension::DEDICATED_ALLOCATION_KHR) {
+                            Some(br::MemoryDedicatedAllocateInfo::for_buffer(&object))
+                        } else {
+                            None
+                        };
 
                     if let Some(ref x) = dedicated_allocate_info {
                         memory_req = memory_req.with_next(x);
                     }
 
-                    let memory = br::DeviceMemoryObject::new(e.device().clone(), &memory_req)?;
+                    let memory = br::DeviceMemoryObject::new(e.clone(), &memory_req)?;
 
                     let handle = object.unwrap_handle();
                     binding_info.push(unsafe {
@@ -1088,7 +1090,7 @@ impl MemoryManager {
                     });
                     bound_objects.push(Buffer {
                         handle,
-                        device: e.device().clone(),
+                        device: e.clone(),
                         memory_block: BackingMemory::Native(memory),
                         requires_flushing,
                         offset: 0,
@@ -1112,7 +1114,7 @@ impl MemoryManager {
                         });
                         bound_objects.push(Buffer {
                             handle,
-                            device: e.device().clone(),
+                            device: e.clone(),
                             memory_block: BackingMemory::NativeShared(combined.clone()),
                             requires_flushing: false,
                             offset,
@@ -1122,7 +1124,7 @@ impl MemoryManager {
                     } else {
                         // normal small allocation
                         let (memory, offset) =
-                            self.allocate_internal(e.device(), &req, memory_index, || {
+                            self.allocate_internal(e, &req, memory_index, || {
                                 unreachable!("no dedicated allocation must occurs!")
                             })?;
                         // TODO: 強制アラインメント(VkMemoryRequirements::sizeがアラインメント調整用パディングを含んでいる前提
@@ -1141,7 +1143,7 @@ impl MemoryManager {
                         });
                         bound_objects.push(Buffer {
                             handle,
-                            device: e.device().clone(),
+                            device: e.clone(),
                             memory_block: memory,
                             requires_flushing,
                             offset: aligned_offset,
@@ -1159,7 +1161,7 @@ impl MemoryManager {
 
     pub fn allocate_upload_buffer_array<const N: usize>(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         descs: [br::BufferCreateInfo; N],
     ) -> br::Result<[Buffer; N]> {
         self.allocate_multiple_upload_buffers(e, descs)
@@ -1174,7 +1176,7 @@ impl MemoryManager {
     ) -> br::Result<(Buffer, Vec<u64>)> {
         let mut bp = peridot::BufferPrealloc::new(e);
         let offsets = contents.into_iter().map(|c| bp.add(c)).collect::<Vec<_>>();
-        let obj = self.allocate_upload_buffer(e, bp.build_desc_custom_usage(usage))?;
+        let obj = self.allocate_upload_buffer(e.device(), bp.build_desc_custom_usage(usage))?;
 
         Ok((obj, offsets))
     }
@@ -1190,14 +1192,14 @@ impl MemoryManager {
         for (o, c) in offsets.iter_mut().zip(contents.iter()) {
             *o = bp.add(*c);
         }
-        let obj = self.allocate_upload_buffer(e, bp.build_desc_custom_usage(usage))?;
+        let obj = self.allocate_upload_buffer(e.device(), bp.build_desc_custom_usage(usage))?;
 
         Ok((obj, offsets))
     }
 
     pub fn allocate_upload_linear_image_buffer(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         width: u32,
         height: u32,
         format: peridot::PixelFormat,
@@ -1350,8 +1352,8 @@ impl MemoryManager {
         );
         for ((object, mode), req) in objects
             .into_iter()
-            .zip(alloc_info.allocation_modes.into_iter())
-            .zip(requirements.into_iter())
+            .zip(alloc_info.allocation_modes)
+            .zip(requirements)
         {
             match mode {
                 ObjectAllocationMode::Dedicated => {
@@ -1513,16 +1515,16 @@ impl ObjectAllocationInfo {
     }
 }
 
-fn bind_buffers(e: &peridot::Graphics, binds: &[br::BindBufferMemoryInfo]) -> br::Result<()> {
+fn bind_buffers(e: &peridot::VulkanGfx, binds: &[br::BindBufferMemoryInfo]) -> br::Result<()> {
     if e.is_extension_available(&peridot::VulkanExtension::BIND_MEMORY2_KHR) {
         // use batched binding
-        return e.device().bind_buffer_memory2_khr(binds);
+        return e.bind_buffer_memory2_khr(binds);
     }
 
     // use old binding
     for b in binds.iter() {
         unsafe {
-            e.device().bind_buffer_raw(
+            e.bind_buffer_raw(
                 br::VkHandleRefMut::dangling(b.as_ref().buffer),
                 br::VkHandleRef::dangling(b.as_ref().memory),
                 b.as_ref().memoryOffset,

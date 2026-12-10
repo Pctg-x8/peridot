@@ -1,13 +1,6 @@
-use std::{
-    collections::{HashMap, HashSet},
-    ffi::CString,
-    num::NonZeroUsize,
-};
+use std::{collections::HashMap, ffi::CString, num::NonZeroUsize};
 
-use bedrock::{
-    self as br, ImageChild, ShaderModule, TypedVulkanStructure,
-    vk::VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
-};
+use bedrock::{self as br, ImageChild, ShaderModule};
 use ktx::Texture;
 use peridot::FromAssetBlob;
 use peridot_image::StdTexture2DAsset;
@@ -307,7 +300,7 @@ impl AssetResourceType for peridot_image::StdTexture2DAsset {
         .expect("gfx_resource.view.create");
         let mut staging_resource = mm
             .allocate_upload_linear_image_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 width,
                 height,
                 peridot::PixelFormat::BC7_SRGB,
@@ -559,7 +552,7 @@ impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV2D> {
         let buffer_size = prealloc.total_size();
         let device_buffer = mm
             .allocate_device_local_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 prealloc
                     .build_desc()
                     .with_usage(br::BufferUsage::TRANSFER_DEST),
@@ -567,7 +560,7 @@ impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV2D> {
             .expect("buffer.device.alloc");
         let mut upload_buffer = mm
             .allocate_upload_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
             )
             .expect("buffer.upload.create");
@@ -661,7 +654,7 @@ impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV> {
         let buffer_size = prealloc.total_size();
         let device_buffer = mm
             .allocate_device_local_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 prealloc
                     .build_desc()
                     .with_usage(br::BufferUsage::TRANSFER_DEST),
@@ -669,7 +662,7 @@ impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV> {
             .expect("buffer.device.alloc");
         let mut upload_buffer = mm
             .allocate_upload_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
             )
             .expect("buffer.upload.create");
@@ -813,13 +806,13 @@ impl AssetResourceType for peridot_mesh::AssetCore {
         // TODO: batch resource creation/uploading
         let buffer = mm
             .allocate_device_local_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 br::BufferCreateInfo::new(buffer_top, vk_buffer_usage),
             )
             .expect("buffer.create");
         let mut upload_buffer = mm
             .allocate_upload_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 br::BufferCreateInfo::new(buffer_top, br::BufferUsage::TRANSFER_SRC),
             )
             .expect("upload_buffer.create");
