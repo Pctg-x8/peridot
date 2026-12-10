@@ -8,7 +8,6 @@ use peridot::audio::PreloadedPlayableWav;
 use peridot::math::{Matrix4, One, ProjectionMethod, Quaternion, Vector3};
 use peridot::{CBSubmissionType, CommandBundle, align2};
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
-use peridot_memory_manager::MemoryManager;
 use peridot_runtime_asset_manager::{
     AssetResourceHandle, RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeShader,
     RuntimeShaderMaterialVkDescriptorSlot, RuntimeTexture2D, TypedAssetResourceHandle,
@@ -52,33 +51,24 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     e.audio_mixer().write().add_process(bgm.clone());
     e.audio_mixer().write().set_master_volume(0.5);
 
-    let mut memory_manager = MemoryManager::new(e.graphics());
-    let mut runtime_asset_manager = RuntimeAssetManager::new();
-    let mut object_data_storage = ObjectDataStorage::new(e.graphics(), &mut memory_manager);
-    let mut material_descriptor_storage = MaterialDescriptorStorage::new();
-    let mut staging_scratch_buffer = StagingScratchBuffer::new(e.graphics());
-    let mut descriptor_update_batcher = DescriptorUpdateBatcher::new();
-    let mut render_pass_store = VulkanGfxRenderPassStore::new();
-    let mut framebuffer_store = VulkanGfxFramebufferStorage::new();
-    let mut shader_pipeline_layout_storage = PipelineLayoutStorage::new();
-    let mut pipeline_storage = VulkanGfxGraphicsPipelineStore::new();
-
+    let mut std_engine = PeridotStdEngine::new(e);
     let mut final_rt = FinalRenderTarget::new(e);
 
-    let plane_mesh = runtime_asset_manager.create(
+    let plane_mesh = std_engine.runtime_asset_manager.create(
         peridot::Primitive::uv_plane_centric_xy(1.0, 0.0),
         e,
-        &mut memory_manager,
+        &mut std_engine.memory_manager,
     );
-    let mat = runtime_asset_manager
-        .load::<peridot_material::MaterialAsset>("plane", e, &mut memory_manager)
+    let mat = std_engine
+        .runtime_asset_manager
+        .load::<peridot_material::MaterialAsset>("plane", e, &mut std_engine.memory_manager)
         .expect("loading plane mat")
         .expect("missing plane mat");
     let smp = br::SamplerObject::new(e.graphics().device().clone(), &br::SamplerCreateInfo::new())
         .expect("Creating Sampler");
 
-    let camera_object = object_data_storage.create_entity();
-    object_data_storage.set_camera(
+    let camera_object = std_engine.object_storage.create_entity();
+    std_engine.object_storage.set_camera(
         camera_object,
         ProjectionMethod::Physical {
             focal_length: 30.0,
@@ -91,67 +81,47 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         0,
     );
     {
-        let tf = object_data_storage.modify_transform(camera_object);
+        let tf = std_engine.object_storage.modify_transform(camera_object);
         tf.position = Vector3(-4.0, -1.0, -3.0);
         tf.rotation = tf.position.look_at(Vector3::ZERO, None);
     }
 
-    let plane_object = object_data_storage.create_entity();
-    *object_data_storage.modify_render_data(plane_object, &runtime_asset_manager) =
+    let plane_object = std_engine.object_storage.create_entity();
+    *std_engine
+        .object_storage
+        .modify_render_data(plane_object, &std_engine.runtime_asset_manager) =
         Some(EntityRenderData {
             mesh: plane_mesh,
             material: mat,
             material_property_block: MaterialPropertyBlock::new(
-                e.graphics(),
+                &mut std_engine.gfx,
                 mat,
-                &runtime_asset_manager,
-                &mut memory_manager,
-                &mut material_descriptor_storage,
-                &mut staging_scratch_buffer,
-                &mut descriptor_update_batcher,
+                &std_engine.runtime_asset_manager,
+                &mut std_engine.memory_manager,
             ),
             order_override: None,
         });
 
-    let engine_parameters_descriptor_set_layout = br::DescriptorSetLayoutObject::new(
-        e.graphics().device().clone(),
-        &br::DescriptorSetLayoutCreateInfo::new(&[
-            br::DescriptorType::UniformBufferDynamic.make_binding(0, 1)
-        ]),
-    )
-    .expect("engine_parameters.descriptor_set_layout.create");
-    let mut engine_params_descriptor_pool = br::DescriptorPoolObject::new(
-        e.graphics().device().clone(),
-        &br::DescriptorPoolCreateInfo::new(
-            2,
-            &[br::DescriptorType::UniformBufferDynamic.make_size(2)],
-        ),
-    )
-    .expect("Create DescriptorPool");
-    let [camera_params0, object_params0] = engine_params_descriptor_pool
-        .alloc_array(&[
-            engine_parameters_descriptor_set_layout.as_transparent_ref(),
-            engine_parameters_descriptor_set_layout.as_transparent_ref(),
-        ])
-        .expect("Create main Descriptors");
-
     {
         let mut descriptor_writes = Vec::with_capacity(3);
-        descriptor_writes.push(object_params0.binding_at(0).write(
+        descriptor_writes.push(std_engine.gfx.object_param_dsl0.binding_at(0).write(
             br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
-                br::VkHandleRef::from_raw_ref(&object_data_storage.object_uniform_buffer[0].buffer),
+                br::VkHandleRef::from_raw_ref(
+                    &std_engine.gfx.object_uniform_buffer.pages[0].buffer,
+                ),
                 0..ObjectUniformBufferPage::BYTE_LENGTH_PER_PAGE as _,
             )]),
         ));
-        descriptor_writes.push(camera_params0.binding_at(0).write(
+        descriptor_writes.push(std_engine.gfx.camera_param_dsl0.binding_at(0).write(
             br::DescriptorContents::UniformBufferDynamic(vec![br::DescriptorBufferInfo::new(
-                &object_data_storage.camera_parameter_manager.pages[0].buffer,
+                &std_engine.gfx.camera_param_buffer.pages[0].buffer,
                 0..GraphicDeviceCameraParameterBufferPage::BYTE_LENGTH as _,
             )]),
         ));
 
-        e.graphics()
-            .device()
+        std_engine
+            .gfx
+            .base
             .update_descriptor_sets(&descriptor_writes, &[]);
     }
 
@@ -177,7 +147,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     Err(peridot::PrepareFrameError::FramebufferOutOfDate) => {
                         // resize and do nothing
                         unsafe {
-                            e.graphics().device().wait().expect("device.wait");
+                            std_engine.gfx.base.wait().expect("device.wait");
                         }
 
                         if render_cb_valid {
@@ -188,7 +158,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                             render_cb_valid = false;
                         }
                         for x in final_rt.image_views.iter() {
-                            framebuffer_store.discard_for_image_view(x);
+                            std_engine.gfx.framebuffer_store.discard_for_image_view(x);
                         }
                         drop(final_rt);
 
@@ -199,12 +169,16 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 };
 
                 let dtsec = fd.delta_time.as_secs_f32();
-                object_data_storage.modify_transform(plane_object).rotation *=
-                    Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
+                std_engine
+                    .object_storage
+                    .modify_transform(plane_object)
+                    .rotation *= Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
 
                 // sync transform
-                let sync_req = object_data_storage
-                    .sync_graphic_device_data(&mut staging_scratch_buffer, &runtime_asset_manager);
+                let sync_req = std_engine.object_storage.sync_graphic_device_data(
+                    &mut std_engine.gfx,
+                    &std_engine.runtime_asset_manager,
+                );
 
                 if sync_req.invalidate_render_commands {
                     if render_cb_valid {
@@ -215,17 +189,19 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     }
                 }
 
-                if descriptor_update_batcher.write_queued > 0 {
-                    let mut writes = Vec::with_capacity(descriptor_update_batcher.write_queued);
+                if std_engine.gfx.descriptor_update_batcher.write_queued > 0 {
+                    let mut writes =
+                        Vec::with_capacity(std_engine.gfx.descriptor_update_batcher.write_queued);
                     for &e in sync_req.descriptor_update_required_entities.iter() {
-                        object_data_storage
+                        std_engine
+                            .object_storage
                             .get_render_data(e)
                             .as_ref()
                             .expect("no render data?")
                             .material_property_block
                             .store_actual_descriptor_updates(
                                 writes.spare_capacity_mut(),
-                                &runtime_asset_manager,
+                                &std_engine.runtime_asset_manager,
                                 &smp,
                             );
                     }
@@ -240,13 +216,14 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     }
 
                     unsafe {
-                        writes.set_len(descriptor_update_batcher.write_queued);
+                        writes.set_len(std_engine.gfx.descriptor_update_batcher.write_queued);
                     }
                     e.graphics().device().update_descriptor_sets(&writes, &[]);
 
-                    descriptor_update_batcher.clear();
+                    std_engine.gfx.descriptor_update_batcher.clear();
                     for e in sync_req.descriptor_update_required_entities {
-                        object_data_storage
+                        std_engine
+                            .object_storage
                             .get_render_data_mut(e)
                             .as_mut()
                             .expect("no render data?")
@@ -272,9 +249,11 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     let mut mem_barrier_out_stages = br::PipelineStageFlags(0);
                     if !sync_req.object_uniform_copies.is_empty() {
                         rec = rec.copy_buffer(
-                            br::VkHandleRef::from_raw_ref(&staging_scratch_buffer.pages[0].buffer),
                             br::VkHandleRef::from_raw_ref(
-                                &object_data_storage.object_uniform_buffer[0].buffer,
+                                &std_engine.gfx.staging_scratch_buffer.pages[0].buffer,
+                            ),
+                            br::VkHandleRef::from_raw_ref(
+                                &std_engine.gfx.object_uniform_buffer.pages[0].buffer,
                             ),
                             &sync_req
                                 .object_uniform_copies
@@ -295,8 +274,10 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     }
                     if !sync_req.camera_uniform_copies.is_empty() {
                         rec = rec.copy_buffer(
-                            br::VkHandleRef::from_raw_ref(&staging_scratch_buffer.pages[0].buffer),
-                            &object_data_storage.camera_parameter_manager.pages[0].buffer,
+                            br::VkHandleRef::from_raw_ref(
+                                &std_engine.gfx.staging_scratch_buffer.pages[0].buffer,
+                            ),
+                            &std_engine.gfx.camera_param_buffer.pages[0].buffer,
                             &sync_req
                                 .camera_uniform_copies
                                 .into_iter()
@@ -314,13 +295,16 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                         mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER;
                     }
                     for (e, cs) in sync_req.entity_render_data_uniform_copies {
-                        let rd = object_data_storage
+                        let rd = std_engine
+                            .object_storage
                             .get_render_data(e)
                             .as_ref()
                             .expect("no render data");
 
                         rec = rec.copy_buffer(
-                            br::VkHandleRef::from_raw_ref(&staging_scratch_buffer.pages[0].buffer),
+                            br::VkHandleRef::from_raw_ref(
+                                &std_engine.gfx.staging_scratch_buffer.pages[0].buffer,
+                            ),
                             &rd.material_property_block.uniform_buffer,
                             &cs.into_iter()
                                 .map(|(so, r#do, size)| {
@@ -355,24 +339,14 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
                     rec.end().expect("update_cb.end");
                 }
-                staging_scratch_buffer.clear();
+                std_engine.gfx.staging_scratch_buffer.clear();
 
                 if !render_cb_valid {
                     populate_render_commands(
                         &mut render_cb,
-                        e.graphics(),
-                        &object_data_storage,
-                        &runtime_asset_manager,
-                        &mut render_pass_store,
-                        &mut framebuffer_store,
+                        &mut std_engine,
                         &final_rt,
                         e.requesting_back_buffer_layout().0,
-                        &mut pipeline_storage,
-                        &mut shader_pipeline_layout_storage,
-                        &engine_parameters_descriptor_set_layout,
-                        &mut material_descriptor_storage,
-                        camera_params0,
-                        object_params0,
                     );
                     render_cb_valid = true;
                 }
@@ -403,7 +377,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     render_cb_valid = false;
                 }
                 for x in final_rt.image_views.iter() {
-                    framebuffer_store.discard_for_image_view(x);
+                    std_engine.gfx.framebuffer_store.discard_for_image_view(x);
                 }
                 drop(final_rt);
 
@@ -415,9 +389,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     unsafe {
         e.graphics_device().wait().expect("Failed to wait for work");
-        staging_scratch_buffer.drop(e.graphics());
-        material_descriptor_storage.drop(e.graphics());
-        object_data_storage.drop(e.graphics());
     }
 }
 
@@ -467,19 +438,9 @@ impl FinalRenderTarget {
 
 fn populate_render_commands(
     cb: &mut CommandBundle<peridot::VulkanGfx>,
-    gfx: &peridot::Graphics,
-    object_data_storage: &ObjectDataStorage,
-    asset_mgr: &RuntimeAssetManager,
-    render_pass_store: &mut VulkanGfxRenderPassStore,
-    framebuffer_store: &mut VulkanGfxFramebufferStorage,
+    e: &mut PeridotStdEngine,
     final_rt: &FinalRenderTarget,
     backbuffer_fin_layout: br::ImageLayout,
-    pipeline_storage: &mut VulkanGfxGraphicsPipelineStore,
-    pipeline_layout_storage: &mut PipelineLayoutStorage,
-    engine_parameters_descriptor_set_layout: &br::DescriptorSetLayoutObject<peridot::VulkanGfx>,
-    material_descriptor_storage: &mut MaterialDescriptorStorage,
-    camera_params0: br::DescriptorSet,
-    object_params0: br::DescriptorSet,
 ) {
     #[allow(unused_variables)]
     for (n, (mut cb, bb)) in cb.iter_mut().zip(&final_rt.image_views).enumerate() {
@@ -498,11 +459,11 @@ fn populate_render_commands(
                 .expect("render_cb.begin")
         };
 
-        for &camera_handle in object_data_storage.ordered_cameras.values().flatten() {
-            let camera = object_data_storage.get_camera_direct(camera_handle);
+        for &camera_handle in e.object_storage.ordered_cameras.values().flatten() {
+            let camera = e.object_storage.get_camera_direct(camera_handle);
             let screen_size = camera.output_size;
             // TODO: defined by camera(composite graph)
-            let render_pass = render_pass_store.query(
+            let render_pass = e.gfx.render_pass_store.query(
                 VulkanGfxRenderPassShape {
                     attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
                         format: final_rt.format,
@@ -528,10 +489,15 @@ fn populate_render_commands(
                         dst_pipeline_stage_mask: br::PipelineStageFlags::TOP_OF_PIPE,
                     }],
                 },
-                gfx,
+                &e.gfx.base,
             );
-            let framebuffer =
-                framebuffer_store.query(render_pass, vec![bb], screen_size.0, screen_size.1, gfx);
+            let framebuffer = e.gfx.framebuffer_store.query(
+                render_pass,
+                vec![bb],
+                screen_size.0,
+                screen_size.1,
+                &e.gfx.base,
+            );
             rec = rec.begin_render_pass(
                 &br::RenderPassBeginInfo::new(
                     render_pass,
@@ -544,38 +510,43 @@ fn populate_render_commands(
 
             // TODO: batching / minimize state changes
             // TODO: filtering by camera
-            for (_, xs) in &object_data_storage.ordered_render_entities {
+            for (_, xs) in &e.object_storage.ordered_render_entities {
                 for &entity in xs {
-                    let Some(rd) = object_data_storage.get_render_data(entity).as_ref() else {
+                    let Some(rd) = e.object_storage.get_render_data(entity).as_ref() else {
                         continue;
                     };
 
-                    let mat_ref = asset_mgr
+                    let mat_ref = e
+                        .runtime_asset_manager
                         .get_typed(&rd.material)
                         .expect("invalid material ref");
-                    let shader_ref = asset_mgr
+                    let shader_ref = e
+                        .runtime_asset_manager
                         .get_typed(&mat_ref.shader)
                         .expect("invalid shader ref");
-                    let gp = pipeline_storage.query(
+                    let gp = e.gfx.pipeline_store.query(
                         rd.material,
                         rd.mesh,
                         camera,
                         render_pass.subpass(0),
-                        gfx,
-                        asset_mgr,
-                        engine_parameters_descriptor_set_layout,
-                        material_descriptor_storage,
-                        pipeline_layout_storage,
+                        &e.gfx.base,
+                        &e.runtime_asset_manager,
+                        &e.gfx.engine_params_descriptor_set_layout,
+                        &mut e.gfx.material_descriptor_storage,
+                        &mut e.gfx.pipeline_layout_store,
                     );
-                    let pl = pipeline_layout_storage.query(
+                    let pl = e.gfx.pipeline_layout_store.query(
                         mat_ref.shader,
-                        gfx,
-                        engine_parameters_descriptor_set_layout,
-                        asset_mgr,
-                        material_descriptor_storage,
+                        &e.gfx.base,
+                        &e.gfx.engine_params_descriptor_set_layout,
+                        &e.runtime_asset_manager,
+                        &mut e.gfx.material_descriptor_storage,
                     );
 
-                    let plane_mesh_ref = asset_mgr.get_typed(&rd.mesh).expect("invalid ref");
+                    let plane_mesh_ref = e
+                        .runtime_asset_manager
+                        .get_typed(&rd.mesh)
+                        .expect("invalid ref");
                     let plane_mesh = StandardMesh {
                         vertex_buffers: plane_mesh_ref
                             .vertex_streams
@@ -597,7 +568,7 @@ fn populate_render_commands(
                             br::PipelineBindPoint::Graphics,
                             &pl,
                             0,
-                            &[camera_params0, object_params0],
+                            &[e.gfx.camera_param_dsl0, e.gfx.object_param_dsl0],
                             &[0, 0],
                         )
                         .bind_descriptor_sets(
@@ -637,6 +608,93 @@ fn populate_render_commands(
             rec = rec.end_render_pass();
         }
         rec.end().expect("render_cb.end");
+    }
+}
+
+pub struct PeridotStdEngine {
+    memory_manager: peridot_memory_manager::MemoryManager,
+    runtime_asset_manager: RuntimeAssetManager,
+    gfx: PeridotGfxVulkan,
+    object_storage: ObjectDataStorage,
+}
+impl PeridotStdEngine {
+    pub fn new(e: &mut peridot::Engine<impl peridot::NativeLinker>) -> Self {
+        let mut memory_manager = peridot_memory_manager::MemoryManager::new(e.graphics());
+
+        Self {
+            runtime_asset_manager: RuntimeAssetManager::new(),
+            gfx: PeridotGfxVulkan::new(e.graphics().device().clone(), &mut memory_manager),
+            object_storage: ObjectDataStorage::new(),
+            memory_manager,
+        }
+    }
+}
+
+pub struct PeridotGfxVulkan {
+    base: peridot::VulkanGfx,
+    render_pass_store: VulkanGfxRenderPassStore,
+    framebuffer_store: VulkanGfxFramebufferStorage,
+    pipeline_layout_store: PipelineLayoutStorage,
+    pipeline_store: VulkanGfxGraphicsPipelineStore,
+    engine_params_descriptor_set_layout: br::DescriptorSetLayoutObject<peridot::VulkanGfx>,
+    engine_params_descriptor_pool: br::DescriptorPoolObject<peridot::VulkanGfx>,
+    camera_param_dsl0: br::DescriptorSet,
+    object_param_dsl0: br::DescriptorSet,
+    material_descriptor_storage: MaterialDescriptorStorage,
+    descriptor_update_batcher: DescriptorUpdateBatcher,
+    object_uniform_buffer: ObjectUniformBufferManager,
+    camera_param_buffer: GraphicDeviceCameraParameterManager,
+    staging_scratch_buffer: StagingScratchBuffer,
+}
+impl Drop for PeridotGfxVulkan {
+    fn drop(&mut self) {
+        unsafe {
+            self.material_descriptor_storage.drop(&self.base);
+            self.object_uniform_buffer.drop(&self.base);
+            self.staging_scratch_buffer.drop(&self.base);
+        }
+    }
+}
+impl PeridotGfxVulkan {
+    pub fn new(base: peridot::VulkanGfx, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
+        let engine_params_descriptor_set_layout = br::DescriptorSetLayoutObject::new(
+            base.clone(),
+            &br::DescriptorSetLayoutCreateInfo::new(&[
+                br::DescriptorType::UniformBufferDynamic.make_binding(0, 1)
+            ]),
+        )
+        .expect("engine_parameters.descriptor_set_layout.create");
+        let mut engine_params_descriptor_pool = br::DescriptorPoolObject::new(
+            base.clone(),
+            &br::DescriptorPoolCreateInfo::new(
+                2,
+                &[br::DescriptorType::UniformBufferDynamic.make_size(2)],
+            ),
+        )
+        .expect("Create DescriptorPool");
+        let [camera_params0, object_params0] = engine_params_descriptor_pool
+            .alloc_array(&[
+                engine_params_descriptor_set_layout.as_transparent_ref(),
+                engine_params_descriptor_set_layout.as_transparent_ref(),
+            ])
+            .expect("Create main Descriptors");
+
+        Self {
+            render_pass_store: VulkanGfxRenderPassStore::new(),
+            framebuffer_store: VulkanGfxFramebufferStorage::new(),
+            pipeline_layout_store: PipelineLayoutStorage::new(),
+            pipeline_store: VulkanGfxGraphicsPipelineStore::new(),
+            engine_params_descriptor_set_layout,
+            engine_params_descriptor_pool,
+            camera_param_dsl0: camera_params0,
+            object_param_dsl0: object_params0,
+            material_descriptor_storage: MaterialDescriptorStorage::new(),
+            descriptor_update_batcher: DescriptorUpdateBatcher::new(),
+            object_uniform_buffer: ObjectUniformBufferManager::new(&base),
+            camera_param_buffer: GraphicDeviceCameraParameterManager::new(&base, mm),
+            staging_scratch_buffer: StagingScratchBuffer::new(&base),
+            base,
+        }
     }
 }
 
@@ -707,13 +765,13 @@ impl VulkanGfxRenderPassStore {
     pub fn query(
         &mut self,
         shape: VulkanGfxRenderPassShape,
-        gfx: &peridot::Graphics,
+        gfx: &peridot::VulkanGfx,
     ) -> &PeridotVulkanGfxNativeRenderPass {
         self.render_pass_by_shape
             .entry(shape)
             .or_insert_with_key(|shape| {
                 let object = br::RenderPassObject::new(
-                    gfx.device().clone(),
+                    gfx.clone(),
                     &br::RenderPassCreateInfo::new(
                         &shape
                             .attachment_descriptions
@@ -821,7 +879,7 @@ impl VulkanGfxFramebufferStorage {
         images: Vec<impl br::VkHandle<Handle = br::vk::VkImageView>>,
         width: u32,
         height: u32,
-        gfx: &peridot::Graphics,
+        gfx: &peridot::VulkanGfx,
     ) -> &PeridotVulkanGfxFramebuffer {
         self.objects
             .entry(VulkanGfxFramebufferKey {
@@ -830,7 +888,7 @@ impl VulkanGfxFramebufferStorage {
             })
             .or_insert_with_key(|k| {
                 let (h, d) = br::FramebufferObject::new(
-                    gfx.device().clone(),
+                    gfx.clone(),
                     &br::FramebufferCreateInfo::new(
                         br::VkHandleRef::from_raw_ref(&k.render_pass),
                         &k.images
@@ -873,7 +931,7 @@ impl PipelineLayoutStorage {
     pub fn query(
         &mut self,
         shader: TypedAssetResourceHandle<RuntimeShader>,
-        gfx: &peridot::Graphics,
+        gfx: &peridot::VulkanGfx,
         engine_parameters_descriptor_set_layout: &(
              impl br::VkHandle<Handle = br::vk::VkDescriptorSetLayout> + ?Sized
          ),
@@ -886,7 +944,7 @@ impl PipelineLayoutStorage {
                 // TODO: maybe needs cache for same-shape layout
 
                 br::PipelineLayoutObject::new(
-                    gfx.device().clone(),
+                    gfx.clone(),
                     &br::PipelineLayoutCreateInfo::new(
                         &[
                             engine_parameters_descriptor_set_layout.as_transparent_ref(),
@@ -1005,7 +1063,7 @@ impl VulkanGfxGraphicsPipelineStore {
         mesh: TypedAssetResourceHandle<RuntimeMesh>,
         camera: &CameraData,
         pass: br::SubpassRef<PeridotVulkanGfxNativeRenderPass>,
-        gfx: &peridot::Graphics,
+        gfx: &peridot::VulkanGfx,
         asset_mgr: &RuntimeAssetManager,
         engine_parameters_descriptor_set_layout: &(
              impl br::VkHandle<Handle = br::vk::VkDescriptorSetLayout> + ?Sized
@@ -1133,7 +1191,6 @@ impl VulkanGfxGraphicsPipelineStore {
                     shader.pipeline_color_blend_state(&attachment_color_blend_states);
 
                 let [gp] = gfx
-                    .device()
                     .new_graphics_pipeline_array(
                         &[br::GraphicsPipelineCreateInfo::new(
                             &pl,
@@ -1185,7 +1242,6 @@ impl VulkanGfxGraphicsPipelineStore {
                     shader.pipeline_color_blend_state(&attachment_color_blend_states);
 
                 let [gp] = gfx
-                    .device()
                     .new_graphics_pipeline_array(
                         &[br::GraphicsPipelineCreateInfo::new(
                             &pl,
@@ -1270,24 +1326,24 @@ impl ObjectUniformBufferPage {
     pub const BYTE_LENGTH_PER_PAGE: usize =
         Self::ELEMENT_COUNT_IN_PAGE * size_of::<ObjectParameters>();
 
-    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
+    pub unsafe fn drop(self, gfx: &peridot::VulkanGfx) {
         unsafe {
             br::vkfn_wrapper::destroy_buffer(
-                gfx.device().as_transparent_ref(),
+                gfx.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(self.buffer),
                 None,
             );
             br::vkfn_wrapper::free_memory(
-                gfx.device().as_transparent_ref(),
+                gfx.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(self.mem),
                 None,
             );
         }
     }
 
-    pub fn new(gfx: &peridot::Graphics) -> Self {
+    pub fn new(gfx: &peridot::VulkanGfx) -> Self {
         let mut buffer = br::BufferObject::new(
-            gfx.device(),
+            gfx,
             &br::BufferCreateInfo::new(
                 Self::BYTE_LENGTH_PER_PAGE as _,
                 br::BufferUsage::UNIFORM_BUFFER | br::BufferUsage::TRANSFER_DEST,
@@ -1308,7 +1364,7 @@ impl ObjectUniformBufferPage {
             .expect("memindex.none")
             .0;
         let mem = br::DeviceMemoryObject::new(
-            gfx.device(),
+            gfx,
             &br::MemoryAllocateInfo::new(memreq.size, memindex as _)
                 .with_next(&br::MemoryDedicatedAllocateInfo::for_buffer(&buffer)),
         )
@@ -1322,13 +1378,42 @@ impl ObjectUniformBufferPage {
         }
     }
 
-    pub fn allocate(&mut self) -> usize {
+    pub fn try_allocate(&mut self) -> Option<usize> {
         if self.top_free_slot >= Self::ELEMENT_COUNT_IN_PAGE {
-            todo!("expand pool");
+            return None;
         }
 
         self.top_free_slot += 1;
-        (self.top_free_slot - 1) * size_of::<ObjectParameters>()
+        Some((self.top_free_slot - 1) * size_of::<ObjectParameters>())
+    }
+}
+
+pub struct ObjectUniformBufferManager {
+    pages: Vec<ObjectUniformBufferPage>,
+}
+impl ObjectUniformBufferManager {
+    pub unsafe fn drop(&mut self, gfx: &peridot::VulkanGfx) {
+        for x in self.pages.drain(..) {
+            unsafe {
+                x.drop(gfx);
+            }
+        }
+    }
+
+    pub fn new(gfx: &peridot::VulkanGfx) -> Self {
+        Self {
+            pages: vec![ObjectUniformBufferPage::new(gfx)],
+        }
+    }
+
+    pub fn allocate(&mut self) -> usize {
+        for x in self.pages.iter_mut() {
+            if let Some(o) = x.try_allocate() {
+                return o;
+            }
+        }
+
+        todo!("allocate new page")
     }
 }
 
@@ -1337,7 +1422,7 @@ pub struct MaterialDescriptorStorage {
         HashMap<Vec<RuntimeShaderMaterialVkDescriptorSlot>, MaterialDescriptorPool>,
 }
 impl MaterialDescriptorStorage {
-    pub unsafe fn drop(mut self, gfx: &peridot::Graphics) {
+    pub unsafe fn drop(&mut self, gfx: &peridot::VulkanGfx) {
         for (_, v) in self.pool_by_bindings.drain() {
             unsafe {
                 v.drop(gfx);
@@ -1354,7 +1439,7 @@ impl MaterialDescriptorStorage {
     pub fn query_pool(
         &mut self,
         bindings: Vec<RuntimeShaderMaterialVkDescriptorSlot>,
-        gfx: &peridot::Graphics,
+        gfx: &peridot::VulkanGfx,
     ) -> &mut MaterialDescriptorPool {
         self.pool_by_bindings
             .entry(bindings)
@@ -1370,15 +1455,15 @@ pub struct MaterialDescriptorPool {
 impl MaterialDescriptorPool {
     const MAX_SETS_PER_PAGE: u32 = 16;
 
-    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
+    pub unsafe fn drop(self, gfx: &peridot::VulkanGfx) {
         unsafe {
             br::vkfn_wrapper::destroy_descriptor_pool(
-                gfx.device().as_transparent_ref(),
+                gfx.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(self.pool),
                 None,
             );
             br::vkfn_wrapper::destroy_descriptor_set_layout(
-                gfx.device().as_transparent_ref(),
+                gfx.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(self.set_layout),
                 None,
             );
@@ -1386,7 +1471,7 @@ impl MaterialDescriptorPool {
     }
 
     pub fn new(
-        gfx: &peridot::Graphics,
+        gfx: &peridot::VulkanGfx,
         bindings: &[RuntimeShaderMaterialVkDescriptorSlot],
     ) -> Self {
         let mut layout_bindings = Vec::with_capacity(bindings.len());
@@ -1409,12 +1494,12 @@ impl MaterialDescriptorPool {
         }
 
         let set_layout = br::DescriptorSetLayoutObject::new(
-            gfx.device().clone(),
+            gfx.clone(),
             &br::DescriptorSetLayoutCreateInfo::new(&layout_bindings),
         )
         .expect("set_layout.create");
         let pool = br::DescriptorPoolObject::new(
-            gfx.device().clone(),
+            gfx.clone(),
             &br::DescriptorPoolCreateInfo::new(
                 Self::MAX_SETS_PER_PAGE,
                 &[
@@ -1434,7 +1519,7 @@ impl MaterialDescriptorPool {
         }
     }
 
-    pub fn try_alloc(&mut self, gfx: &peridot::Graphics) -> Option<br::DescriptorSet> {
+    pub fn try_alloc(&mut self, gfx: &peridot::VulkanGfx) -> Option<br::DescriptorSet> {
         if self.used >= Self::MAX_SETS_PER_PAGE {
             return None;
         }
@@ -1442,7 +1527,7 @@ impl MaterialDescriptorPool {
         let mut set = [core::mem::MaybeUninit::uninit()];
         unsafe {
             br::vkfn_wrapper::allocate_descriptor_sets(
-                gfx.device().as_transparent_ref(),
+                gfx.as_transparent_ref(),
                 &br::vk::VkDescriptorSetAllocateInfo {
                     sType: <br::vk::VkDescriptorSetAllocateInfo as br::TypedVulkanStructure>::TYPE,
                     pNext: core::ptr::null(),
@@ -1488,13 +1573,10 @@ pub struct MaterialPropertyBlock {
 }
 impl MaterialPropertyBlock {
     pub fn new(
-        gfx: &peridot::Graphics,
+        gfx: &mut PeridotGfxVulkan,
         source_mat: TypedAssetResourceHandle<RuntimeMaterial>,
         asset_mgr: &RuntimeAssetManager,
         mm: &mut peridot_memory_manager::MemoryManager,
-        desc_storage: &mut MaterialDescriptorStorage,
-        staging_buffer: &mut StagingScratchBuffer,
-        descriptor_update_batcher: &mut DescriptorUpdateBatcher,
     ) -> Self {
         let source_mat_handle = source_mat;
         let source_mat = asset_mgr.get_typed(&source_mat).expect("invalid mat ref");
@@ -1506,15 +1588,17 @@ impl MaterialPropertyBlock {
             .material_vk_descriptor_slots_per_set
             .iter()
             .map(|bindings| {
-                let dest_storage = desc_storage.query_pool(bindings.clone(), gfx);
+                let dest_storage = gfx
+                    .material_descriptor_storage
+                    .query_pool(bindings.clone(), &gfx.base);
                 dest_storage
-                    .try_alloc(gfx)
+                    .try_alloc(&gfx.base)
                     .expect("descriptor pool starving")
             })
             .collect::<Vec<_>>();
         let uniform_buffer = mm
             .allocate_device_local_buffer(
-                gfx,
+                &gfx.base,
                 br::BufferCreateInfo::new(
                     source_shader.material_uniform_buffer_size,
                     br::BufferUsage::UNIFORM_BUFFER | br::BufferUsage::TRANSFER_DEST,
@@ -1530,7 +1614,7 @@ impl MaterialPropertyBlock {
             0,
             &mut descriptor_writes,
         );
-        gfx.device().update_descriptor_sets(&descriptor_writes, &[]);
+        gfx.base.update_descriptor_sets(&descriptor_writes, &[]);
 
         // dirty all properties
         let mut dirty_uniform_property_staging_offset = HashMap::new();
@@ -1555,7 +1639,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             material_property_name.clone(),
                             (
-                                staging_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [&p.descriptor]
                                     .start
@@ -1576,7 +1660,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             material_property_name.clone(),
                             (
-                                staging_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [&p.descriptor]
                                     .start
@@ -1597,7 +1681,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             material_property_name.clone(),
                             (
-                                staging_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [&p.descriptor]
                                     .start
@@ -1618,7 +1702,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             material_property_name.clone(),
                             (
-                                staging_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [&p.descriptor]
                                     .start
@@ -1641,7 +1725,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             material_property_name.clone(),
                             (
-                                staging_buffer.push_data(v.clone()),
+                                gfx.staging_scratch_buffer.push_data(v.clone()),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [&p.descriptor]
                                     .start
@@ -1662,7 +1746,7 @@ impl MaterialPropertyBlock {
                         dirty_tex2d_property_write_batch_offset.insert(
                             material_property_name.clone(),
                             (
-                                descriptor_update_batcher.queue_write(),
+                                gfx.descriptor_update_batcher.queue_write(),
                                 p.descriptor.set
                                     - source_shader.material_vk_descriptor_set_first_index,
                                 p.descriptor.binding,
@@ -1735,8 +1819,6 @@ pub struct ObjectDataStorage {
     pub dirty_transform_handles: HashSet<TransformHandle>,
     pub cameras: Vec<CameraData>,
     pub dirty_camera_handles: HashMap<CameraHandle, Option<i32>>,
-    pub object_uniform_buffer: Vec<ObjectUniformBufferPage>,
-    pub camera_parameter_manager: GraphicDeviceCameraParameterManager,
     pub dirty_render_data: HashMap<EntityHandle, Option<i32>>,
     pub ordered_cameras: BTreeMap<i32, HashSet<CameraHandle>>,
     pub dirty_ordered_camera: bool,
@@ -1744,26 +1826,13 @@ pub struct ObjectDataStorage {
     pub dirty_ordered_render_entities: bool,
 }
 impl ObjectDataStorage {
-    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
-        for x in self.object_uniform_buffer {
-            unsafe {
-                x.drop(gfx);
-            }
-        }
-    }
-
-    pub fn new(gfx: &peridot::Graphics, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
-        let mut object_uniform_buffer = Vec::new();
-        object_uniform_buffer.push(ObjectUniformBufferPage::new(gfx));
-
+    pub fn new() -> Self {
         Self {
             entities: Vec::with_capacity(1024),
             transforms: Vec::with_capacity(1024),
             dirty_transform_handles: HashSet::new(),
             cameras: Vec::with_capacity(8),
             dirty_camera_handles: HashMap::new(),
-            object_uniform_buffer,
-            camera_parameter_manager: GraphicDeviceCameraParameterManager::new(gfx, mm),
             dirty_render_data: HashMap::new(),
             ordered_cameras: BTreeMap::new(),
             dirty_ordered_camera: true,
@@ -1895,7 +1964,7 @@ impl ObjectDataStorage {
 
     pub fn sync_graphic_device_data(
         &mut self,
-        staging_scratch_buffer: &mut StagingScratchBuffer,
+        gfx: &mut PeridotGfxVulkan,
         asset_mgr: &RuntimeAssetManager,
     ) -> SyncGraphicDeviceData {
         let mut extreq = SyncGraphicDeviceData {
@@ -1920,8 +1989,8 @@ impl ObjectDataStorage {
             if let Some(_) = self.entities[transform.bound_entity.0.get() - 1].render_data {
                 let uniform_offset = *self.entities[transform.bound_entity.0.get() - 1]
                     .graphic_device_uniform_offset
-                    .get_or_insert_with(|| self.object_uniform_buffer[0].allocate());
-                let staging_offset = staging_scratch_buffer.push_data(ObjectParameters {
+                    .get_or_insert_with(|| gfx.object_uniform_buffer.allocate());
+                let staging_offset = gfx.staging_scratch_buffer.push_data(ObjectParameters {
                     transform_matrix: transform.build_matrix(),
                 });
                 extreq.object_uniform_copies.push((
@@ -1942,8 +2011,8 @@ impl ObjectDataStorage {
 
             let uniform_offset = *camera
                 .graphic_device_camera_data_slot_index
-                .get_or_insert_with(|| self.camera_parameter_manager.alloc());
-            let staging_offset = staging_scratch_buffer.push_data(CameraParameters {
+                .get_or_insert_with(|| gfx.camera_param_buffer.alloc());
+            let staging_offset = gfx.staging_scratch_buffer.push_data(CameraParameters {
                 view_projection_matrix: peridot_math::Camera {
                     projection: Some(camera.projection_method.clone()),
                     depth_range: camera.depth_range.into(),
@@ -2115,7 +2184,7 @@ impl GraphicDeviceCameraParameterBufferPage {
     const BYTE_LENGTH: usize = Self::MAX_SLOT * size_of::<CameraParameters>();
     const _CONST_ASSERT: () = const { assert!(Self::MAX_SLOT.is_power_of_two()) };
 
-    pub fn new(gfx: &peridot::Graphics, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
+    pub fn new(gfx: &peridot::VulkanGfx, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
         let buffer = mm
             .allocate_device_local_buffer(
                 gfx,
@@ -2136,7 +2205,7 @@ pub struct GraphicDeviceCameraParameterManager {
     pages: Vec<GraphicDeviceCameraParameterBufferPage>,
 }
 impl GraphicDeviceCameraParameterManager {
-    pub fn new(gfx: &peridot::Graphics, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
+    pub fn new(gfx: &peridot::VulkanGfx, mm: &mut peridot_memory_manager::MemoryManager) -> Self {
         Self {
             free_top: 0,
             free_slots: BTreeSet::new(),
@@ -2182,24 +2251,24 @@ pub struct StagingScratchBufferPage {
 impl StagingScratchBufferPage {
     const BYTE_LENGTH_PER_PAGE: usize = 4 * 1024 * 1024;
 
-    unsafe fn drop(self, gfx: &peridot::Graphics) {
+    unsafe fn drop(self, gfx: &peridot::VulkanGfx) {
         unsafe {
             br::vkfn_wrapper::destroy_buffer(
-                gfx.device().as_transparent_ref(),
+                gfx.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(self.buffer),
                 None,
             );
             br::vkfn_wrapper::free_memory(
-                gfx.device().as_transparent_ref(),
+                gfx.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(self.mem),
                 None,
             );
         }
     }
 
-    fn new(gfx: &peridot::Graphics) -> Self {
+    fn new(gfx: &peridot::VulkanGfx) -> Self {
         let mut buffer = br::BufferObject::new(
-            gfx.device(),
+            gfx,
             &br::BufferCreateInfo::new(
                 Self::BYTE_LENGTH_PER_PAGE as _,
                 br::BufferUsage::TRANSFER_SRC,
@@ -2244,7 +2313,7 @@ impl StagingScratchBufferPage {
             .property_flags()
             .has_all(br::MemoryPropertyFlags::HOST_COHERENT);
         let mut mem = br::DeviceMemoryObject::new(
-            gfx.device(),
+            gfx,
             &br::MemoryAllocateInfo::new(memreq.size, memindex as _)
                 .with_next(&br::MemoryDedicatedAllocateInfo::for_buffer(&buffer)),
         )
@@ -2288,15 +2357,15 @@ pub struct StagingScratchBuffer {
     pages: Vec<StagingScratchBufferPage>,
 }
 impl StagingScratchBuffer {
-    pub unsafe fn drop(self, gfx: &peridot::Graphics) {
-        for x in self.pages {
+    pub unsafe fn drop(&mut self, gfx: &peridot::VulkanGfx) {
+        for x in self.pages.drain(..) {
             unsafe {
                 x.drop(gfx);
             }
         }
     }
 
-    pub fn new(gfx: &peridot::Graphics) -> Self {
+    pub fn new(gfx: &peridot::VulkanGfx) -> Self {
         let mut pages = Vec::new();
         pages.push(StagingScratchBufferPage::new(gfx));
 
