@@ -43,6 +43,8 @@ impl br::VkHandle for LocalImageView {
 }
 
 pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinker>) {
+    let mut std_engine = PeridotStdEngine::new(e);
+
     let (bgm,): (PreloadedPlayableWav,) =
         futures_util::try_join!(e.load_async("bgm")).expect("asset loading");
 
@@ -50,9 +52,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let bgm = Arc::new(RwLock::new(bgm));
     e.audio_mixer().write().add_process(bgm.clone());
     e.audio_mixer().write().set_master_volume(0.5);
-
-    let mut std_engine = PeridotStdEngine::new(e);
-    let mut final_rt = FinalRenderTarget::new(e);
 
     let plane_mesh = std_engine.runtime_asset_manager.create(
         peridot::Primitive::uv_plane_centric_xy(1.0, 0.0),
@@ -77,7 +76,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             lens_shift: peridot_math::Vector2(0.0, 0.0),
         },
         (1.0f32..10.0f32).into(),
-        final_rt.size(),
+        std_engine.final_rt.size(),
         0,
     );
     {
@@ -137,33 +136,38 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     bgm.write().play();
     e.start_frame_drain();
+    let mut resize_pending = None;
 
     loop {
         match e.next_event().await {
             peridot::Event::Shutdown => break,
             peridot::Event::NextFrame => {
+                if let Some(new_size) = resize_pending.take() {
+                    unsafe {
+                        e.graphics_device().wait().expect("Failed to wait for work");
+                    }
+
+                    if render_cb_valid {
+                        // invalidate render cb due to framebuffer recreation
+                        unsafe {
+                            render_cb.reset().expect("Resetting RenderCB");
+                        }
+                        render_cb_valid = false;
+                    }
+                    for x in std_engine.final_rt.image_views.iter() {
+                        std_engine.gfx.framebuffer_store.discard_for_image_view(x);
+                    }
+                    drop(std_engine.final_rt);
+
+                    e.resize_presenter_backbuffers(new_size);
+                    std_engine.final_rt = FinalRenderTarget::new(e);
+                }
+
                 let fd = match e.prepare_frame() {
                     Ok(fd) => fd,
                     Err(peridot::PrepareFrameError::FramebufferOutOfDate) => {
-                        // resize and do nothing
-                        unsafe {
-                            std_engine.gfx.base.wait().expect("device.wait");
-                        }
-
-                        if render_cb_valid {
-                            // invalidate render cb due to framebuffer recreation
-                            unsafe {
-                                render_cb.reset().expect("Resetting RenderCB");
-                            }
-                            render_cb_valid = false;
-                        }
-                        for x in final_rt.image_views.iter() {
-                            std_engine.gfx.framebuffer_store.discard_for_image_view(x);
-                        }
-                        drop(final_rt);
-
-                        e.resize_presenter_backbuffers(e.back_buffer_size());
-                        final_rt = FinalRenderTarget::new(e);
+                        // resize and do noting
+                        resize_pending = Some(e.back_buffer_size());
                         continue;
                     }
                 };
@@ -345,7 +349,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     populate_render_commands(
                         &mut render_cb,
                         &mut std_engine,
-                        &final_rt,
                         e.requesting_back_buffer_layout().0,
                     );
                     render_cb_valid = true;
@@ -365,24 +368,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     .expect("Failed to present");
             }
             peridot::Event::Resize(new_size) => {
-                unsafe {
-                    e.graphics_device().wait().expect("Failed to wait for work");
-                }
-
-                if render_cb_valid {
-                    // invalidate render cb due to framebuffer recreation
-                    unsafe {
-                        render_cb.reset().expect("Resetting RenderCB");
-                    }
-                    render_cb_valid = false;
-                }
-                for x in final_rt.image_views.iter() {
-                    std_engine.gfx.framebuffer_store.discard_for_image_view(x);
-                }
-                drop(final_rt);
-
-                e.resize_presenter_backbuffers(new_size);
-                final_rt = FinalRenderTarget::new(e);
+                resize_pending = Some(new_size);
             }
         }
     }
@@ -439,11 +425,10 @@ impl FinalRenderTarget {
 fn populate_render_commands(
     cb: &mut CommandBundle<peridot::VulkanGfx>,
     e: &mut PeridotStdEngine,
-    final_rt: &FinalRenderTarget,
     backbuffer_fin_layout: br::ImageLayout,
 ) {
     #[allow(unused_variables)]
-    for (n, (mut cb, bb)) in cb.iter_mut().zip(&final_rt.image_views).enumerate() {
+    for (n, (mut cb, bb)) in cb.iter_mut().zip(&e.final_rt.image_views).enumerate() {
         #[cfg(feature = "debug")]
         e.graphics()
             .device()
@@ -466,7 +451,7 @@ fn populate_render_commands(
             let render_pass = e.gfx.render_pass_store.query(
                 VulkanGfxRenderPassShape {
                     attachment_descriptions: vec![VulkanGfxRenderPassAttachmentDescription {
-                        format: final_rt.format,
+                        format: e.final_rt.format,
                         layout: backbuffer_fin_layout.from_undefined(),
                         load_op: br::LoadOp::Clear,
                         store_op: br::StoreOp::Store,
@@ -615,6 +600,7 @@ pub struct PeridotStdEngine {
     memory_manager: peridot_memory_manager::MemoryManager,
     runtime_asset_manager: RuntimeAssetManager,
     gfx: PeridotGfxVulkan,
+    final_rt: FinalRenderTarget,
     object_storage: ObjectDataStorage,
 }
 impl PeridotStdEngine {
@@ -625,6 +611,7 @@ impl PeridotStdEngine {
             runtime_asset_manager: RuntimeAssetManager::new(),
             gfx: PeridotGfxVulkan::new(e.graphics().device().clone(), &mut memory_manager),
             object_storage: ObjectDataStorage::new(),
+            final_rt: FinalRenderTarget::new(e),
             memory_manager,
         }
     }
