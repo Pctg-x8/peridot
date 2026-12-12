@@ -272,8 +272,35 @@ impl<'a> StdTexture2DAssetGenerated<'a> {
     }
 }
 
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StdTextureSamplerAddressingMode {
+    #[default]
+    Wrap,
+    Clamp,
+    Mirror,
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StdTextureSamplerFilteringMode {
+    Nearest,
+    #[default]
+    Linear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StdTextureSamplerConfig {
+    pub min_filter: StdTextureSamplerFilteringMode,
+    pub mag_filter: StdTextureSamplerFilteringMode,
+    pub addressing_u: StdTextureSamplerAddressingMode,
+    pub addressing_v: StdTextureSamplerAddressingMode,
+    pub addressing_w: StdTextureSamplerAddressingMode,
+}
+
 pub struct StdTexture2DAsset(
     pub ktx::Owned<ktx::Texture2>,
+    pub sampler: StdTextureSamplerConfig,
     #[allow(dead_code)] Pin<Box<[u8]>>,
 );
 impl LogicalAssetData for StdTexture2DAsset {
