@@ -106,163 +106,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     .modify_transform(plane_object)
                     .rotation *= Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
 
-                // sync transform
-                let sync_req = std_engine.object_storage.sync_graphic_device_data(
-                    &mut std_engine.gfx,
-                    &std_engine.runtime_asset_manager,
-                );
-
-                if sync_req.invalidate_render_commands {
-                    std_engine.invalidate_render_commands();
-                }
-
-                if std_engine.gfx.descriptor_update_batcher.write_queued > 0 {
-                    // invalidate render commands due to descriptor update
-                    // TODO: support update-after-bind flag?
-                    std_engine.invalidate_render_commands();
-
-                    let mut writes =
-                        Vec::with_capacity(std_engine.gfx.descriptor_update_batcher.write_queued);
-                    for &e in sync_req.descriptor_update_required_entities.iter() {
-                        std_engine
-                            .object_storage
-                            .get_render_data(e)
-                            .as_ref()
-                            .expect("no render data?")
-                            .material_property_block
-                            .store_actual_descriptor_updates(
-                                writes.spare_capacity_mut(),
-                                &std_engine.runtime_asset_manager,
-                                &smp,
-                            );
-                    }
-
-                    unsafe {
-                        writes.set_len(std_engine.gfx.descriptor_update_batcher.write_queued);
-                    }
-                    e.graphics().device().update_descriptor_sets(&writes, &[]);
-
-                    std_engine.gfx.descriptor_update_batcher.clear();
-                    for e in sync_req.descriptor_update_required_entities {
-                        std_engine
-                            .object_storage
-                            .get_render_data_mut(e)
-                            .as_mut()
-                            .expect("no render data?")
-                            .material_property_block
-                            .dirty_tex2d_property_write_batch_offset
-                            .clear();
-                    }
-                }
-
-                let should_update = !sync_req.object_uniform_copies.is_empty()
-                    || !sync_req.camera_uniform_copies.is_empty()
-                    || !sync_req.entity_render_data_uniform_copies.is_empty();
-                if should_update {
-                    unsafe {
-                        update_cb.reset().expect("update_cb.reset");
-                    }
-                    let mut update_cb = update_cb.synchronized_nth(0);
-                    let mut rec = update_cb
-                        .begin(&br::CommandBufferBeginInfo::new())
-                        .expect("update_cb.begin");
-
-                    let mut mem_barrier_out = 0;
-                    let mut mem_barrier_out_stages = br::PipelineStageFlags(0);
-                    if !sync_req.object_uniform_copies.is_empty() {
-                        rec = rec.copy_buffer(
-                            br::VkHandleRef::from_raw_ref(
-                                &std_engine.gfx.staging_scratch_buffer.pages[0].buffer,
-                            ),
-                            br::VkHandleRef::from_raw_ref(
-                                &std_engine.gfx.object_uniform_buffer.pages[0].buffer,
-                            ),
-                            &sync_req
-                                .object_uniform_copies
-                                .into_iter()
-                                .map(|(r#do, so, size)| {
-                                    br::BufferCopy(br::vk::VkBufferCopy {
-                                        srcOffset: so as _,
-                                        dstOffset: r#do as _,
-                                        size: size as _,
-                                    })
-                                })
-                                .collect::<Vec<_>>(),
-                        );
-
-                        mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
-                        mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER
-                            | br::PipelineStageFlags::FRAGMENT_SHADER;
-                    }
-                    if !sync_req.camera_uniform_copies.is_empty() {
-                        rec = rec.copy_buffer(
-                            br::VkHandleRef::from_raw_ref(
-                                &std_engine.gfx.staging_scratch_buffer.pages[0].buffer,
-                            ),
-                            &std_engine.gfx.camera_param_buffer.pages[0].buffer,
-                            &sync_req
-                                .camera_uniform_copies
-                                .into_iter()
-                                .map(|(r#do, so)| {
-                                    br::BufferCopy(br::vk::VkBufferCopy {
-                                        srcOffset: so as _,
-                                        dstOffset: r#do as _,
-                                        size: size_of::<CameraParameters>() as _,
-                                    })
-                                })
-                                .collect::<Vec<_>>(),
-                        );
-
-                        mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
-                        mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER;
-                    }
-                    for (e, cs) in sync_req.entity_render_data_uniform_copies {
-                        let rd = std_engine
-                            .object_storage
-                            .get_render_data(e)
-                            .as_ref()
-                            .expect("no render data");
-
-                        rec = rec.copy_buffer(
-                            br::VkHandleRef::from_raw_ref(
-                                &std_engine.gfx.staging_scratch_buffer.pages[0].buffer,
-                            ),
-                            &rd.material_property_block.uniform_buffer,
-                            &cs.into_iter()
-                                .map(|(so, r#do, size)| {
-                                    br::BufferCopy(br::vk::VkBufferCopy {
-                                        srcOffset: so as _,
-                                        dstOffset: r#do as _,
-                                        size: size as _,
-                                    })
-                                })
-                                .collect::<Vec<_>>(),
-                        );
-
-                        mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
-                        mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER
-                            | br::PipelineStageFlags::FRAGMENT_SHADER;
-                    }
-
-                    if mem_barrier_out != 0 {
-                        // needs out barriers
-                        rec = rec.pipeline_barrier(
-                            br::PipelineStageFlags::TRANSFER,
-                            mem_barrier_out_stages,
-                            0,
-                            &[br::MemoryBarrier::new(
-                                br::AccessFlags::TRANSFER.write,
-                                mem_barrier_out,
-                            )],
-                            &[],
-                            &[],
-                        );
-                    }
-
-                    rec.end().expect("update_cb.end");
-                }
-                std_engine.gfx.staging_scratch_buffer.clear();
-
+                let should_update = sync_graphic_device_data(&mut std_engine, &mut update_cb, &smp);
                 if std_engine.needs_populate_render_command(fd.backbuffer_index) {
                     populate_render_commands(
                         &mut std_engine,
@@ -363,7 +207,155 @@ impl br::VkHandle for LocalImageView {
     }
 }
 
-fn populate_render_commands(
+/// returns should_update flag
+pub fn sync_graphic_device_data(
+    e: &mut PeridotStdEngine,
+    update_cb: &mut CommandBundle<peridot::VulkanGfx>,
+    smp: &(impl br::VkHandle<Handle = br::vk::VkSampler> + ?Sized),
+) -> bool {
+    let sync_req = e
+        .object_storage
+        .sync_graphic_device_data(&mut e.gfx, &e.runtime_asset_manager);
+    if sync_req.invalidate_render_commands || e.gfx.descriptor_update_batcher.write_queued > 0 {
+        e.invalidate_render_commands();
+    }
+
+    if e.gfx.descriptor_update_batcher.write_queued > 0 {
+        let mut writes = Vec::with_capacity(e.gfx.descriptor_update_batcher.write_queued);
+        for &entity in sync_req.descriptor_update_required_entities.iter() {
+            e.object_storage
+                .get_render_data(entity)
+                .as_ref()
+                .expect("no render data?")
+                .material_property_block
+                .store_actual_descriptor_updates(
+                    writes.spare_capacity_mut(),
+                    &e.runtime_asset_manager,
+                    smp,
+                );
+        }
+
+        unsafe {
+            writes.set_len(e.gfx.descriptor_update_batcher.write_queued);
+        }
+        e.gfx.base.update_descriptor_sets(&writes, &[]);
+
+        e.gfx.descriptor_update_batcher.clear();
+        for entity in sync_req.descriptor_update_required_entities {
+            e.object_storage
+                .get_render_data_mut(entity)
+                .as_mut()
+                .expect("no render data?")
+                .material_property_block
+                .dirty_tex2d_property_write_batch_offset
+                .clear();
+        }
+    }
+
+    let should_update = !sync_req.object_uniform_copies.is_empty()
+        || !sync_req.camera_uniform_copies.is_empty()
+        || !sync_req.entity_render_data_uniform_copies.is_empty();
+    if should_update {
+        unsafe {
+            update_cb.reset().expect("update_cb.reset");
+        }
+        let mut update_cb = update_cb.synchronized_nth(0);
+        let mut rec = update_cb
+            .begin(&br::CommandBufferBeginInfo::new())
+            .expect("update_cb.begin");
+
+        let mut mem_barrier_out = 0;
+        let mut mem_barrier_out_stages = br::PipelineStageFlags(0);
+        if !sync_req.object_uniform_copies.is_empty() {
+            rec = rec.copy_buffer(
+                br::VkHandleRef::from_raw_ref(&e.gfx.staging_scratch_buffer.pages[0].buffer),
+                br::VkHandleRef::from_raw_ref(&e.gfx.object_uniform_buffer.pages[0].buffer),
+                &sync_req
+                    .object_uniform_copies
+                    .into_iter()
+                    .map(|(r#do, so, size)| {
+                        br::BufferCopy(br::vk::VkBufferCopy {
+                            srcOffset: so as _,
+                            dstOffset: r#do as _,
+                            size: size as _,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            );
+
+            mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
+            mem_barrier_out_stages |=
+                br::PipelineStageFlags::VERTEX_SHADER | br::PipelineStageFlags::FRAGMENT_SHADER;
+        }
+        if !sync_req.camera_uniform_copies.is_empty() {
+            rec = rec.copy_buffer(
+                br::VkHandleRef::from_raw_ref(&e.gfx.staging_scratch_buffer.pages[0].buffer),
+                &e.gfx.camera_param_buffer.pages[0].buffer,
+                &sync_req
+                    .camera_uniform_copies
+                    .into_iter()
+                    .map(|(r#do, so)| {
+                        br::BufferCopy(br::vk::VkBufferCopy {
+                            srcOffset: so as _,
+                            dstOffset: r#do as _,
+                            size: size_of::<CameraParameters>() as _,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            );
+
+            mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
+            mem_barrier_out_stages |= br::PipelineStageFlags::VERTEX_SHADER;
+        }
+        for (entity, cs) in sync_req.entity_render_data_uniform_copies {
+            let rd = e
+                .object_storage
+                .get_render_data(entity)
+                .as_ref()
+                .expect("no render data");
+
+            rec = rec.copy_buffer(
+                br::VkHandleRef::from_raw_ref(&e.gfx.staging_scratch_buffer.pages[0].buffer),
+                &rd.material_property_block.uniform_buffer,
+                &cs.into_iter()
+                    .map(|(so, r#do, size)| {
+                        br::BufferCopy(br::vk::VkBufferCopy {
+                            srcOffset: so as _,
+                            dstOffset: r#do as _,
+                            size: size as _,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            );
+
+            mem_barrier_out |= br::AccessFlags::UNIFORM_READ;
+            mem_barrier_out_stages |=
+                br::PipelineStageFlags::VERTEX_SHADER | br::PipelineStageFlags::FRAGMENT_SHADER;
+        }
+
+        if mem_barrier_out != 0 {
+            // needs out barriers
+            rec = rec.pipeline_barrier(
+                br::PipelineStageFlags::TRANSFER,
+                mem_barrier_out_stages,
+                0,
+                &[br::MemoryBarrier::new(
+                    br::AccessFlags::TRANSFER.write,
+                    mem_barrier_out,
+                )],
+                &[],
+                &[],
+            );
+        }
+
+        rec.end().expect("update_cb.end");
+    }
+    e.gfx.staging_scratch_buffer.clear();
+
+    should_update
+}
+
+pub fn populate_render_commands(
     e: &mut PeridotStdEngine,
     target_backbuffer_index: u32,
     backbuffer_fin_layout: br::ImageLayout,
@@ -377,7 +369,6 @@ fn populate_render_commands(
                 .expect("invalid sequence?"),
         )
         .expect("Failed to set render cb name");
-
     let mut cb = e
         .main_render_cb
         .synchronized_nth(target_backbuffer_index as usize);
