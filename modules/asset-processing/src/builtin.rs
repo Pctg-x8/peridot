@@ -16,6 +16,8 @@ pub enum ImageAssetProcessError {
     InvalidOutPath,
     #[error("Nul byte in out path")]
     NulByteInOutPath(std::ffi::NulError),
+    #[error("write failed: {0}")]
+    WriteFailed(std::io::Error),
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -134,6 +136,11 @@ impl crate::AssetProcessor for ImageAssetProcessor {
             })
             .unwrap_or(false);
 
+        // TODO: sampler config from meta
+        let sampler = peridot_image::StdTextureSamplerConfig::default();
+
+        let rgba8 = img.to_rgba8();
+        let data_ref = rgba8.as_raw();
         let mut ktx = ktx::Texture2::new(
             &ktx::ffi::ktxTextureCreateInfo {
                 glInternalformat: 0,
@@ -152,10 +159,9 @@ impl crate::AssetProcessor for ImageAssetProcessor {
             true,
         )
         .map_err(ImageAssetProcessError::CreateKtx2Failed)?;
-        ktx.set_image_from_memory(0, 0, 0, img.to_rgba8().as_raw())
-            .map_err(|e| {
-                ImageAssetProcessError::Ktx2OperationFailure("set_image_from_memory", e)
-            })?;
+        ktx.set_image_from_memory(0, 0, 0, data_ref).map_err(|e| {
+            ImageAssetProcessError::Ktx2OperationFailure("set_image_from_memory", e)
+        })?;
         ktx.compress_basis_ex(
             &mut ktx::BasisParams::new()
                 .uastc()
@@ -165,15 +171,21 @@ impl crate::AssetProcessor for ImageAssetProcessor {
         .map_err(|e| ImageAssetProcessError::Ktx2OperationFailure("compress_basis_ex", e))?;
         ktx.deflate_zstd(zstd_level)
             .map_err(|e| ImageAssetProcessError::Ktx2OperationFailure("deflate_zstd", e))?;
-        ktx.write_to_named_file(
-            &std::ffi::CString::new(
-                ctx.prepare_runtime_asset_output(&asset_id)
-                    .to_str()
-                    .ok_or(ImageAssetProcessError::InvalidOutPath)?,
-            )
-            .map_err(ImageAssetProcessError::NulByteInOutPath)?,
+
+        peridot_image::StdTexture2DAssetGenerated {
+            tex: ktx,
+            sampler,
+            buf: data_ref,
+        }
+        .write(
+            &mut std::fs::File::options()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(ctx.prepare_runtime_asset_output(&asset_id))
+                .map_err(ImageAssetProcessError::WriteFailed)?,
         )
-        .map_err(|e| ImageAssetProcessError::Ktx2OperationFailure("write_to_named_file", e))?;
+        .map_err(ImageAssetProcessError::WriteFailed)?;
 
         Ok(AssetProcessResult::Ok)
     }

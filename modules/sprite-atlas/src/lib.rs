@@ -438,6 +438,9 @@ impl peridot_asset_processing::AssetProcessor for AssetProcessor {
             out_sprites.insert(id, sprite_asset_id);
         }
 
+        // TODO: sampler config from metadata(or description data?)
+        let sampler = peridot_image::StdTextureSamplerConfig::default();
+
         let mut ktx = ktx::Texture2::new(
             &ktx::ffi::ktxTextureCreateInfo {
                 glInternalformat: 0,
@@ -467,18 +470,20 @@ impl peridot_asset_processing::AssetProcessor for AssetProcessor {
             .inspect_err(|e| tracing::error!(reason = ?e, "Failed to compress ktx2 texture"))?;
         ktx.deflate_zstd(11)
             .inspect_err(|e| tracing::error!(reason = ?e, "Failed to deflate ktx2 texture"))?;
-        peridot_image::StdTexture2DAssetGenerated(ktx, &pixels)
-            .write(
-                &mut std::fs::File::options()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(ctx.prepare_runtime_asset_output(&texture_asset_id))
-                    .inspect_err(
-                        |e| tracing::error!(reason = %e, "Failed to open texture output"),
-                    )?,
-            )
-            .inspect_err(|e| tracing::error!(reason = ?e, "Failed to write texture asset data"))?;
+        peridot_image::StdTexture2DAssetGenerated {
+            tex: ktx,
+            sampler,
+            buf: &pixels,
+        }
+        .write(
+            &mut std::fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(ctx.prepare_runtime_asset_output(&texture_asset_id))
+                .inspect_err(|e| tracing::error!(reason = %e, "Failed to open texture output"))?,
+        )
+        .inspect_err(|e| tracing::error!(reason = ?e, "Failed to write texture asset data"))?;
 
         SpriteAtlasAsset {
             texture_asset_id,

@@ -11,6 +11,7 @@ ktx = { path = "../../thirdparty/ktx" }
 image = "*"
 bedrock = { workspace = true }
 peridot-tp-sqlite3 = { path = "../../thirdparty/sqlite3" }
+peridot-image = { path = "../image" }
 
 [lints]
 workspace = true

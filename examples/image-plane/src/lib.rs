@@ -6,8 +6,9 @@ use peridot::math::{Camera, Matrix4, One, ProjectionMethod, Quaternion, Vector3}
 use peridot::{CBSubmissionType, CommandBundle, SubpassDependencyTemplates};
 use peridot_math::Zero;
 use peridot_memory_manager::{BufferMapMode, MemoryManager};
-use peridot_runtime_asset_manager::RuntimeAssetManager;
+use peridot_runtime_asset_manager::{RuntimeAssetManager, RuntimeTextureSamplerKey};
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use peridot_command_object::{
@@ -52,6 +53,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     let mut memory_manager = MemoryManager::new(e.graphics());
     let mut runtime_asset_manager = RuntimeAssetManager::new();
+    let mut sampler_cache = VulkanSamplerCache::new();
 
     let plane_mesh = peridot::Primitive::uv_plane_centric_xy(1.0, 0.0);
     let mut cam = Camera {
@@ -262,8 +264,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .await
         .expect("Failed to pre-configure resources");
 
-    let smp = br::SamplerObject::new(e.graphics().device().clone(), &br::SamplerCreateInfo::new())
-        .expect("Creating Sampler");
     let mat = runtime_asset_manager
         .load::<peridot_material::MaterialAsset>("plane", e, &mut memory_manager)
         .expect("loading plane mat")
@@ -455,6 +455,19 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         })
         .expect("Failed to submit material sync commands");
 
+    let material_bound_tex = runtime_asset_manager
+        .get_of::<peridot_runtime_asset_manager::RuntimeTexture2D>(
+            match mat_ref.properties.map["material-properties.tex"] {
+                peridot_material::MaterialPropertySlot::Texture2D(ref r) => r,
+                _ => panic!("invalid slot registered"),
+            },
+        )
+        .expect("invalid ref");
+    let smp = sampler_cache.query(
+        material_bound_tex.sampler_key.clone(),
+        e.graphics().device(),
+    );
+
     {
         let mut descriptor_writes = Vec::with_capacity(3);
         if let Some(dp) = shader_ref.asset.object_parameters_placement {
@@ -471,9 +484,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             ));
         }
         if let Some(dp) = shader_ref.asset.camera_parameters_placement {
-            descriptor_writes.push(
-                descriptors[dp.set as usize].binding_at(dp.binding).write(
-                    br::DescriptorContents::UniformBuffer(vec![
+            descriptor_writes.push(descriptors[dp.set as usize].binding_at(dp.binding).write(
+                br::DescriptorContents::UniformBuffer(vec![
                         engine_uniform_buffer
                             .subslice_ref(
                                 engine_uniform_camera_offset
@@ -482,8 +494,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                             )
                             .into_descriptor_buffer_ref(),
                     ]),
-                ),
-            );
+            ));
         }
         shader_ref.write_descriptor_sets(
             &descriptors,
@@ -496,18 +507,10 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         shader_ref.write_material_texture_property(
             "materialProperties.tex",
             br::DescriptorImageInfo::new(
-                &runtime_asset_manager
-                    .get_of::<peridot_runtime_asset_manager::RuntimeTexture2D>(
-                        match mat_ref.properties.map["material-properties.tex"] {
-                            peridot_material::MaterialPropertySlot::Texture2D(ref r) => r,
-                            _ => panic!("invalid slot registered"),
-                        },
-                    )
-                    .expect("invalid ref")
-                    .gfx_resource,
+                &material_bound_tex.gfx_resource,
                 br::ImageLayout::ShaderReadOnlyOpt,
             )
-            .with_sampler(&smp),
+            .with_sampler(smp),
             &descriptors,
             &mut descriptor_writes,
         );
@@ -744,5 +747,29 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     unsafe {
         e.graphics_device().wait().expect("Failed to wait for work");
+    }
+}
+
+pub struct VulkanSamplerCache {
+    pub samplers: HashMap<RuntimeTextureSamplerKey, br::SamplerObject<peridot::VulkanGfx>>,
+}
+impl VulkanSamplerCache {
+    pub fn new() -> Self {
+        Self {
+            samplers: HashMap::new(),
+        }
+    }
+
+    pub fn query(
+        &mut self,
+        key: RuntimeTextureSamplerKey,
+        gfx: &peridot::VulkanGfx,
+    ) -> &br::SamplerObject<peridot::VulkanGfx> {
+        self.samplers.entry(key).or_insert_with_key(|k| {
+            br::SamplerObject::new(gfx.clone(), &unsafe {
+                br::SamplerCreateInfo::from_raw(k.make_vk_create_info())
+            })
+            .expect("sampler.create")
+        })
     }
 }
