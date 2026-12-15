@@ -332,12 +332,8 @@ pub async fn game_main(e: &mut peridot::Engine<'_, impl peridot::NativeLinker>) 
         .expect("write instance staging data");
 
     e.submit_commands(|rec| {
-        rec.pipeline_barrier(br::PipelineStageFlags::BOTTOM_OF_PIPE, br::PipelineStageFlags::TRANSFER, 0, &[br::vk::VkMemoryBarrier {
-            sType: br::vk::VkMemoryBarrier::TYPE,
-            pNext: core::ptr::null(),
-            srcAccessMask: 0,
-            dstAccessMask: br::AccessFlags::TRANSFER.write
-        }], &[], &[
+        rec.pipeline_barrier(br::PipelineStageFlags::BOTTOM_OF_PIPE, br::PipelineStageFlags::TRANSFER, 0, &[br::MemoryBarrier::new(0, br::AccessFlags::TRANSFER.write)
+        ], &[], &[
         ])
         .copy_buffer(&upload_buffer, &fixed_device_buffer, &[
             br::BufferCopy(br::vk::VkBufferCopy {
@@ -366,12 +362,10 @@ pub async fn game_main(e: &mut peridot::Engine<'_, impl peridot::NativeLinker>) 
             br::PipelineStageFlags::VERTEX_INPUT | br::PipelineStageFlags::VERTEX_SHADER | br::PipelineStageFlags::FRAGMENT_SHADER,
             0,
             &[
-                br::vk::VkMemoryBarrier {
-                    sType: br::vk::VkMemoryBarrier::TYPE,
-                    pNext: core::ptr::null(),
-                    srcAccessMask: br::AccessFlags::TRANSFER.write,
-                    dstAccessMask: br::AccessFlags::VERTEX_ATTRIBUTE_READ | br::AccessFlags::UNIFORM_READ | br::AccessFlags::SHADER.read
-                }
+                br::MemoryBarrier::new(
+                     br::AccessFlags::TRANSFER.write,
+                     br::AccessFlags::VERTEX_ATTRIBUTE_READ | br::AccessFlags::UNIFORM_READ | br::AccessFlags::SHADER.read
+                )
             ], &[], &[]
         )
     }).expect("setup command error");
@@ -511,12 +505,10 @@ pub async fn game_main(e: &mut peridot::Engine<'_, impl peridot::NativeLinker>) 
             br::PipelineStageFlags::VERTEX_SHADER,
             br::PipelineStageFlags::TRANSFER,
             0,
-            &[br::vk::VkMemoryBarrier {
-                sType: br::vk::VkMemoryBarrier::TYPE,
-                pNext: core::ptr::null(),
-                srcAccessMask: br::AccessFlags::SHADER.read,
-                dstAccessMask: br::AccessFlags::TRANSFER.write,
-            }],
+            &[br::MemoryBarrier::new(
+                br::AccessFlags::SHADER.read,
+                br::AccessFlags::TRANSFER.write,
+            )],
             &[],
             &[],
         )
@@ -542,12 +534,10 @@ pub async fn game_main(e: &mut peridot::Engine<'_, impl peridot::NativeLinker>) 
             br::PipelineStageFlags::TRANSFER,
             br::PipelineStageFlags::VERTEX_SHADER,
             0,
-            &[br::vk::VkMemoryBarrier {
-                sType: br::vk::VkMemoryBarrier::TYPE,
-                pNext: core::ptr::null(),
-                srcAccessMask: br::AccessFlags::TRANSFER.write,
-                dstAccessMask: br::AccessFlags::SHADER.read,
-            }],
+            &[br::MemoryBarrier::new(
+                br::AccessFlags::TRANSFER.write,
+                br::AccessFlags::SHADER.read,
+            )],
             &[],
             &[],
         )
