@@ -3,7 +3,7 @@ use br::Device;
 use parking_lot::RwLock;
 use peridot::audio::PreloadedPlayableWav;
 use peridot::math::{Matrix4, One, ProjectionMethod, Quaternion, Vector3};
-use peridot::{CBSubmissionType, CommandBundle, align2};
+use peridot::{CBSubmissionType, CommandBundle, SubmissionBatchBuilder, align2};
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_runtime_asset_manager::{
     AssetResourceHandle, RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeShader,
@@ -63,19 +63,32 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         &mut std_engine,
     );
 
+    bgm.write().play();
+
+    run(&mut std_engine, e, |std_engine, fd| {
+        let dtsec = fd.delta_time.as_secs_f32();
+        plane_object.modify_transform(std_engine).rotation *=
+            Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
+    })
+    .await;
+}
+
+pub async fn run<'q>(
+    std_engine: &mut PeridotStdEngine,
+    e: &mut peridot::Engine<'q, impl peridot::NativeLinker>,
+    mut update_fn: impl FnMut(&mut PeridotStdEngine, &peridot::FrameData),
+) {
     let mut update_cb =
         CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
-
-    bgm.write().play();
-    e.start_frame_drain();
     let mut resize_pending = None;
 
+    e.start_frame_drain();
     loop {
         match e.next_event().await {
             peridot::Event::Shutdown => break,
             peridot::Event::NextFrame => {
                 if let Some(new_size) = resize_pending.take() {
-                    perform_resize(new_size, &mut std_engine, e);
+                    perform_resize(new_size, std_engine, e);
                 }
 
                 let fd = match e.prepare_frame() {
@@ -87,14 +100,12 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     }
                 };
 
-                let dtsec = fd.delta_time.as_secs_f32();
-                plane_object.modify_transform(&mut std_engine).rotation *=
-                    Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
+                update_fn(std_engine, &fd);
 
-                let should_update = sync_graphic_device_data(&mut std_engine, &mut update_cb);
+                let should_update = sync_graphic_device_data(std_engine, &mut update_cb);
                 if std_engine.needs_populate_render_command(fd.backbuffer_index) {
                     populate_render_commands(
-                        &mut std_engine,
+                        std_engine,
                         fd.backbuffer_index,
                         e.requesting_back_buffer_layout().0,
                     );
@@ -107,12 +118,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 } else {
                     None
                 };
-                let mut render_batch = peridot::SubmissionBatchBuilder::new();
-                render_batch.add_command_buffers([std_engine
-                    .main_render_cb
-                    .nth_transparent_ref(fd.backbuffer_index as _)]);
-                e.do_render(fd.backbuffer_index, update_batch, render_batch)
-                    .expect("Failed to present");
+                perform_render(std_engine, e, fd.backbuffer_index, update_batch);
             }
             peridot::Event::Resize(new_size) => {
                 resize_pending = Some(new_size);
@@ -121,7 +127,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     }
 
     unsafe {
-        e.graphics_device().wait().expect("Failed to wait for work");
+        std_engine.gfx.base.wait().expect("Failed to wait for work");
     }
 }
 
@@ -524,6 +530,20 @@ pub fn populate_render_commands(
     unsafe {
         e.validate_render_command_unchecked(target_backbuffer_index);
     }
+}
+
+pub fn perform_render(
+    std_engine: &PeridotStdEngine,
+    e: &mut peridot::Engine<impl peridot::NativeLinker>,
+    target_backbuffer_index: u32,
+    update_batch: Option<SubmissionBatchBuilder>,
+) {
+    let mut render_batch = peridot::SubmissionBatchBuilder::new();
+    render_batch.add_command_buffers([std_engine
+        .main_render_cb
+        .nth_transparent_ref(target_backbuffer_index as _)]);
+    e.do_render(target_backbuffer_index, update_batch, render_batch)
+        .expect("Failed to present");
 }
 
 pub struct PeridotStdEngine {
