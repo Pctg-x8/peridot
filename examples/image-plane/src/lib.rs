@@ -47,21 +47,21 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         0,
     );
     {
-        let tf = std_engine.object_storage.modify_transform(camera_object);
+        let tf = camera_object.modify_transform(&mut std_engine);
         tf.position = Vector3(-4.0, -1.0, -3.0);
         tf.rotation = tf.position.look_at(Vector3::ZERO, None);
     }
 
     let plane_object = std_engine.create_entity();
-    *std_engine
-        .object_storage
-        .modify_render_data(plane_object, &std_engine.runtime_asset_manager) =
-        Some(EntityRenderData {
+    plane_object.set_render_data(
+        EntityRenderData {
             mesh: plane_mesh,
             material: mat,
             material_property_block: MaterialPropertyBlock::new(&mut std_engine, mat),
             order_override: None,
-        });
+        },
+        &mut std_engine,
+    );
 
     let mut update_cb =
         CommandBundle::new(&e.graphics(), CBSubmissionType::Graphics, 1).expect("Alloc UpdateCB");
@@ -88,10 +88,8 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 };
 
                 let dtsec = fd.delta_time.as_secs_f32();
-                std_engine
-                    .object_storage
-                    .modify_transform(plane_object)
-                    .rotation *= Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
+                plane_object.modify_transform(&mut std_engine).rotation *=
+                    Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
 
                 let should_update = sync_graphic_device_data(&mut std_engine, &mut update_cb);
                 if std_engine.needs_populate_render_command(fd.backbuffer_index) {
@@ -1277,6 +1275,18 @@ pub struct EntityData {
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct EntityHandle(NonZeroUsize);
+impl EntityHandle {
+    #[inline(always)]
+    pub fn modify_transform<'a>(&self, e: &'a mut PeridotStdEngine) -> &'a mut TransformData {
+        e.object_storage.modify_transform(*self)
+    }
+
+    #[inline(always)]
+    pub fn set_render_data(&self, data: EntityRenderData, e: &mut PeridotStdEngine) {
+        *e.object_storage
+            .modify_render_data(*self, &mut e.runtime_asset_manager) = Some(data);
+    }
+}
 
 pub struct TransformData {
     bound_entity: EntityHandle,
