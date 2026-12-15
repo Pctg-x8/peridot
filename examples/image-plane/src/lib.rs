@@ -32,8 +32,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         .load_asset::<peridot_material::MaterialAsset>("plane", e)
         .expect("loading plane mat")
         .expect("missing plane mat");
-    let smp = br::SamplerObject::new(e.graphics().device().clone(), &br::SamplerCreateInfo::new())
-        .expect("Creating Sampler");
 
     let camera_object = std_engine.create_entity();
     std_engine.object_storage.set_camera(
@@ -95,7 +93,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                     .modify_transform(plane_object)
                     .rotation *= Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
 
-                let should_update = sync_graphic_device_data(&mut std_engine, &mut update_cb, &smp);
+                let should_update = sync_graphic_device_data(&mut std_engine, &mut update_cb);
                 if std_engine.needs_populate_render_command(fd.backbuffer_index) {
                     populate_render_commands(
                         &mut std_engine,
@@ -225,7 +223,6 @@ pub fn perform_resize(
 pub fn sync_graphic_device_data(
     e: &mut PeridotStdEngine,
     update_cb: &mut CommandBundle<peridot::VulkanGfx>,
-    smp: &(impl br::VkHandle<Handle = br::vk::VkSampler> + ?Sized),
 ) -> bool {
     let sync_req = e
         .object_storage
@@ -245,7 +242,7 @@ pub fn sync_graphic_device_data(
                 .store_actual_descriptor_updates(
                     writes.spare_capacity_mut(),
                     &e.runtime_asset_manager,
-                    smp,
+                    &mut e.gfx,
                 );
         }
 
@@ -610,6 +607,7 @@ impl PeridotStdEngine {
 
 pub struct PeridotGfxVulkan {
     base: peridot::VulkanGfx,
+    sampler_store: VulkanSamplerCache,
     render_pass_store: VulkanGfxRenderPassStore,
     framebuffer_store: VulkanGfxFramebufferStorage,
     pipeline_layout_store: PipelineLayoutStorage,
@@ -680,6 +678,7 @@ impl PeridotGfxVulkan {
         }
 
         Self {
+            sampler_store: VulkanSamplerCache::new(),
             render_pass_store: VulkanGfxRenderPassStore::new(),
             framebuffer_store: VulkanGfxFramebufferStorage::new(),
             pipeline_layout_store: PipelineLayoutStorage::new(),
@@ -1781,7 +1780,7 @@ impl MaterialPropertyBlock {
         &'d self,
         write_set: &mut [core::mem::MaybeUninit<br::DescriptorSetWriteInfo<'d>>],
         asset_mgr: &'d RuntimeAssetManager,
-        sampler: &'d (impl br::VkHandle<Handle = br::vk::VkSampler> + ?Sized),
+        gfx: &mut PeridotGfxVulkan,
     ) {
         let source_mat = asset_mgr
             .get_typed(&self.source_mat)
@@ -1794,18 +1793,23 @@ impl MaterialPropertyBlock {
                 .unwrap_or_else(|| &source_mat.properties.map[n])
             {
                 peridot_material::MaterialPropertySlot::Texture2D(r) => {
+                    let res = asset_mgr
+                        .get_of::<RuntimeTexture2D>(r)
+                        .expect("invalid tex ref");
+
                     write_set[o].write(
                         self.descriptor_sets[set as usize]
                             .binding_at(binding)
                             .write(br::DescriptorContents::CombinedImageSampler(vec![
                                 br::DescriptorImageInfo::new(
-                                    &asset_mgr
-                                        .get_of::<RuntimeTexture2D>(r)
-                                        .expect("invalid tex ref")
-                                        .gfx_resource,
+                                    &res.gfx_resource,
                                     br::ImageLayout::ShaderReadOnlyOpt,
                                 )
-                                .with_sampler(sampler),
+                                .with_unbounded_sampler(
+                                    gfx.sampler_store
+                                        .query(res.sampler_key.clone(), &gfx.base)
+                                        .native_ptr(),
+                                ),
                             ])),
                     );
                 }
