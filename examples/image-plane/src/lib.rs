@@ -76,19 +76,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             peridot::Event::Shutdown => break,
             peridot::Event::NextFrame => {
                 if let Some(new_size) = resize_pending.take() {
-                    unsafe {
-                        e.graphics_device().wait().expect("Failed to wait for work");
-                    }
-
-                    // invalidate render cb due to framebuffer recreation
-                    std_engine.invalidate_render_commands();
-                    for x in std_engine.final_rt.image_views.iter() {
-                        std_engine.gfx.framebuffer_store.discard_for_image_view(x);
-                    }
-                    drop(std_engine.final_rt);
-
-                    e.resize_presenter_backbuffers(new_size);
-                    std_engine.final_rt = FinalRenderTarget::new(e);
+                    perform_resize(new_size, &mut std_engine, e);
                 }
 
                 let fd = match e.prepare_frame() {
@@ -204,6 +192,31 @@ impl br::VkHandle for LocalImageView {
 
     fn native_ptr(&self) -> Self::Handle {
         self.handle
+    }
+}
+
+pub fn perform_resize(
+    size: peridot_math::Vector2<u32>,
+    std_engine: &mut PeridotStdEngine,
+    e: &mut peridot::Engine<impl peridot::NativeLinker>,
+) {
+    unsafe {
+        std_engine.gfx.base.wait().expect("Failed to wait for work");
+    }
+
+    // invalidate render cb due to framebuffer recreation
+    std_engine.invalidate_render_commands();
+    for x in std_engine.final_rt.image_views.iter() {
+        std_engine.gfx.framebuffer_store.discard_for_image_view(x);
+    }
+    unsafe {
+        // release resources holded by final_rt
+        core::ptr::drop_in_place(&mut std_engine.final_rt);
+    }
+
+    e.resize_presenter_backbuffers(size);
+    unsafe {
+        core::ptr::write(&mut std_engine.final_rt, FinalRenderTarget::new(e));
     }
 }
 
