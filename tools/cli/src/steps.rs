@@ -199,7 +199,7 @@ pub fn process_assets(
 
     let processors: [Box<dyn peridot_asset_processing::AssetProcessor>; _] = [
         Box::new(peridot_rendering_configuration::AssetProcessor),
-        Box::new(peridot_asset_processing::builtin::ImageAssetProcessor),
+        Box::new(peridot_image::asset_processing::AssetProcessor),
         Box::new(peridot_asset_processing::builtin::SoundAssetProcessor),
         Box::new(peridot_sprite_atlas::AssetProcessor),
         Box::new(peridot_asset_processor_model::Processor),

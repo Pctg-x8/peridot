@@ -7,6 +7,10 @@ edition = "2018"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+asset-processing = ["dep:peridot-asset-processing", "dep:bedrock", "dep:thiserror"]
+
 [lints]
 workspace = true
 
@@ -14,3 +18,10 @@ workspace = true
 peridot = { path = "../../base" }
 image = "*"
 ktx = { path = "../../thirdparty/ktx" }
+peridot-native-io = { path = "../native-io" }
+futures-io.workspace = true
+pinned-futures-helper = { path = "../../base-lib/pinned-futures-helper" }
+peridot-asset-processing = { path = "../asset-processing", optional = true }
+bedrock = { workspace = true, optional = true }
+tracing.workspace = true
+thiserror = { workspace = true, optional = true }

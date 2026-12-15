@@ -163,8 +163,120 @@ impl RuntimeResource for RuntimeSpriteAtlas {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RuntimeTextureSamplerKey {
+    /// MSB (addressing_w:3)(addressing_v:3)(addressing_u:3)(mag_filter:2)(min_filter:2) LSB
+    pub packed_flags: u32,
+}
+impl RuntimeTextureSamplerKey {
+    fn from_asset_data(data: &peridot_image::StdTextureSamplerConfig) -> Self {
+        Self {
+            packed_flags: (data.min_filter as u32 & 0x03)
+                | ((data.mag_filter as u32 & 0x03) << 2)
+                | ((data.addressing_u as u32 & 0x07) << 4)
+                | ((data.addressing_v as u32 & 0x07) << 7)
+                | ((data.addressing_w as u32 & 0x07) << 10),
+        }
+    }
+
+    #[inline(always)]
+    fn extract_min_filter(&self) -> peridot_image::StdTextureSamplerFilteringMode {
+        ((self.packed_flags & 0x03) as u8)
+            .try_into()
+            .unwrap_or_default()
+    }
+
+    #[inline(always)]
+    fn extract_mag_filter(&self) -> peridot_image::StdTextureSamplerFilteringMode {
+        (((self.packed_flags >> 2) & 0x03) as u8)
+            .try_into()
+            .unwrap_or_default()
+    }
+
+    #[inline(always)]
+    fn extract_addressing_u(&self) -> peridot_image::StdTextureSamplerAddressingMode {
+        (((self.packed_flags >> 4) & 0x07) as u8)
+            .try_into()
+            .unwrap_or_default()
+    }
+
+    #[inline(always)]
+    fn extract_addressing_v(&self) -> peridot_image::StdTextureSamplerAddressingMode {
+        (((self.packed_flags >> 7) & 0x07) as u8)
+            .try_into()
+            .unwrap_or_default()
+    }
+
+    #[inline(always)]
+    fn extract_addressing_w(&self) -> peridot_image::StdTextureSamplerAddressingMode {
+        (((self.packed_flags >> 10) & 0x07) as u8)
+            .try_into()
+            .unwrap_or_default()
+    }
+
+    pub fn make_vk_create_info(&self) -> br::vk::VkSamplerCreateInfo {
+        br::vk::VkSamplerCreateInfo {
+            sType: <br::vk::VkSamplerCreateInfo as br::TypedVulkanStructure>::TYPE,
+            pNext: core::ptr::null(),
+            minFilter: match self.extract_min_filter() {
+                peridot_image::StdTextureSamplerFilteringMode::Nearest => br::vk::VK_FILTER_NEAREST,
+                peridot_image::StdTextureSamplerFilteringMode::Linear => br::vk::VK_FILTER_LINEAR,
+            },
+            magFilter: match self.extract_mag_filter() {
+                peridot_image::StdTextureSamplerFilteringMode::Nearest => br::vk::VK_FILTER_NEAREST,
+                peridot_image::StdTextureSamplerFilteringMode::Linear => br::vk::VK_FILTER_LINEAR,
+            },
+            mipmapMode: br::vk::VK_SAMPLER_MIPMAP_MODE_LINEAR,
+            addressModeU: match self.extract_addressing_u() {
+                peridot_image::StdTextureSamplerAddressingMode::Wrap => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_REPEAT
+                }
+                peridot_image::StdTextureSamplerAddressingMode::Mirror => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
+                }
+                peridot_image::StdTextureSamplerAddressingMode::Clamp => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+                }
+            },
+            addressModeV: match self.extract_addressing_v() {
+                peridot_image::StdTextureSamplerAddressingMode::Wrap => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_REPEAT
+                }
+                peridot_image::StdTextureSamplerAddressingMode::Mirror => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
+                }
+                peridot_image::StdTextureSamplerAddressingMode::Clamp => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+                }
+            },
+            addressModeW: match self.extract_addressing_w() {
+                peridot_image::StdTextureSamplerAddressingMode::Wrap => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_REPEAT
+                }
+                peridot_image::StdTextureSamplerAddressingMode::Mirror => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
+                }
+                peridot_image::StdTextureSamplerAddressingMode::Clamp => {
+                    br::vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+                }
+            },
+            anisotropyEnable: br::vk::VK_FALSE,
+            maxAnisotropy: 0.0,
+            compareEnable: br::vk::VK_FALSE,
+            compareOp: 0,
+            mipLodBias: 0.0,
+            minLod: 0.0,
+            maxLod: 0.0,
+            borderColor: 0,
+            unnormalizedCoordinates: br::vk::VK_FALSE,
+            flags: 0,
+        }
+    }
+}
+
 pub struct RuntimeTexture2D {
     pub gfx_resource: br::ImageViewObject<peridot_memory_manager::Image>,
+    pub sampler_key: RuntimeTextureSamplerKey,
     pub width: u32,
     pub height: u32,
 }
@@ -204,14 +316,14 @@ impl AssetResourceType for peridot_image::StdTexture2DAsset {
         )?;
 
         // TODO: proper handle transcoding
-        assert!(content.0.needs_transcoding());
+        assert!(content.tex.needs_transcoding());
         content
-            .0
+            .tex
             .transcode_basis(ktx::ffi::KTX_TTF_BC7_RGBA, ktx::TranscodeFlags::empty())
             .expect("transcode_basis");
-        let width = content.0.base_width();
-        let height = content.0.base_height();
-        let offs = content.0.image_offset(0, 0, 0).expect("image_offset");
+        let width = content.tex.base_width();
+        let height = content.tex.base_height();
+        let offs = content.tex.image_offset(0, 0, 0).expect("image_offset");
 
         // TODO: batch gfx resource allocation and uploading
         let gfx_resource = mm
@@ -241,7 +353,7 @@ impl AssetResourceType for peridot_image::StdTexture2DAsset {
             .expect("staging_resource.allocate");
         staging_resource
             .copy_content_from_slice(unsafe {
-                core::slice::from_raw_parts(content.0.data().add(offs), content.0.data_size())
+                core::slice::from_raw_parts(content.tex.data().add(offs), content.tex.data_size())
             })
             .expect("write image upload buffer");
 
@@ -299,6 +411,7 @@ impl AssetResourceType for peridot_image::StdTexture2DAsset {
 
         Ok(AssetResource::Texture2D(RuntimeTexture2D {
             gfx_resource,
+            sampler_key: RuntimeTextureSamplerKey::from_asset_data(&content.sampler),
             width,
             height,
         }))
@@ -527,12 +640,10 @@ impl AssetResourceType for peridot_mesh::AssetCore {
                     br::PipelineStageFlags::TRANSFER,
                     br::PipelineStageFlags::VERTEX_INPUT,
                     0,
-                    &[br::vk::VkMemoryBarrier {
-                        sType: br::vk::VkMemoryBarrier::TYPE,
-                        pNext: core::ptr::null(),
-                        srcAccessMask: br::AccessFlags::TRANSFER.write,
-                        dstAccessMask: br::AccessFlags::VERTEX_ATTRIBUTE_READ,
-                    }],
+                    &[br::MemoryBarrier::new(
+                        br::AccessFlags::TRANSFER.write,
+                        br::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                    )],
                     &[],
                     &[],
                 )
