@@ -67,6 +67,23 @@ impl ImageAssetProcessor {
     const META_OPT_GENERATE_MIPMAPS_KEY: &str = "peridot.image.generate-mipmaps";
     const META_GENERATED_ASSET_ID_KEY: &str =
         concat_2str_const!(ImageAssetProcessor::META_KEY_PREFIX, ".generated-asset-id");
+
+    const META_OPT_SMP_MIN_FILTER_KEY: &str =
+        concat_2str_const!(ImageAssetProcessor::META_KEY_PREFIX, ".sampler.min-filter");
+    const META_OPT_SMP_MAG_FILTER_KEY: &str =
+        concat_2str_const!(ImageAssetProcessor::META_KEY_PREFIX, ".sampler.mag-filter");
+    const META_OPT_SMP_ADDRESSING_U_KEY: &str = concat_2str_const!(
+        ImageAssetProcessor::META_KEY_PREFIX,
+        ".sampler.addressing.u"
+    );
+    const META_OPT_SMP_ADDRESSING_V_KEY: &str = concat_2str_const!(
+        ImageAssetProcessor::META_KEY_PREFIX,
+        ".sampler.addressing.v"
+    );
+    const META_OPT_SMP_ADDRESSING_W_KEY: &str = concat_2str_const!(
+        ImageAssetProcessor::META_KEY_PREFIX,
+        ".sampler.addressing.w"
+    );
 }
 impl crate::AssetProcessor for ImageAssetProcessor {
     fn can_process(&self, source_path: &Path) -> bool {
@@ -136,8 +153,47 @@ impl crate::AssetProcessor for ImageAssetProcessor {
             })
             .unwrap_or(false);
 
-        // TODO: sampler config from meta
-        let sampler = peridot_image::StdTextureSamplerConfig::default();
+        let mut sampler = peridot_image::StdTextureSamplerConfig::default();
+        if let Some(v) = metadata.get(Self::META_OPT_SMP_MIN_FILTER_KEY) {
+            sampler.min_filter =
+                peridot_image::StdTextureSamplerFilteringMode::parse_meta_value(v.trim())
+                    .unwrap_or_else(|| {
+                        tracing::warn!(value = ?v, "invalid min-filter value");
+                        Default::default()
+                    });
+        }
+        if let Some(v) = metadata.get(Self::META_OPT_SMP_MAG_FILTER_KEY) {
+            sampler.mag_filter =
+                peridot_image::StdTextureSamplerFilteringMode::parse_meta_value(v.trim())
+                    .unwrap_or_else(|| {
+                        tracing::warn!(value = ?v, "invalid mag-filter value");
+                        Default::default()
+                    });
+        }
+        if let Some(v) = metadata.get(Self::META_OPT_SMP_ADDRESSING_U_KEY) {
+            sampler.addressing_u =
+                peridot_image::StdTextureSamplerAddressingMode::parse_meta_value(v.trim())
+                    .unwrap_or_else(|| {
+                        tracing::warn!(value = ?v, "invalid addressing value");
+                        Default::default()
+                    });
+        }
+        if let Some(v) = metadata.get(Self::META_OPT_SMP_ADDRESSING_V_KEY) {
+            sampler.addressing_v =
+                peridot_image::StdTextureSamplerAddressingMode::parse_meta_value(v.trim())
+                    .unwrap_or_else(|| {
+                        tracing::warn!(value = ?v, "invalid addressing value");
+                        Default::default()
+                    });
+        }
+        if let Some(v) = metadata.get(Self::META_OPT_SMP_ADDRESSING_W_KEY) {
+            sampler.addressing_w =
+                peridot_image::StdTextureSamplerAddressingMode::parse_meta_value(v.trim())
+                    .unwrap_or_else(|| {
+                        tracing::warn!(value = ?v, "invalid addressing value");
+                        Default::default()
+                    });
+        }
 
         let rgba8 = img.to_rgba8();
         let data_ref = rgba8.as_raw();

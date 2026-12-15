@@ -163,7 +163,7 @@ impl RuntimeResource for RuntimeSpriteAtlas {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RuntimeTextureSamplerKey {
     /// MSB (addressing_w:3)(addressing_v:3)(addressing_u:3)(mag_filter:2)(min_filter:2) LSB
     pub packed_flags: u32,

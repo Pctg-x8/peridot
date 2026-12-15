@@ -179,6 +179,20 @@ pub enum StdTextureSamplerAddressingMode {
     Clamp,
     Mirror,
 }
+impl StdTextureSamplerAddressingMode {
+    pub const fn parse_meta_value(v: &str) -> Option<Self> {
+        match v {
+            v if v.eq_ignore_ascii_case("wrap") || v.eq_ignore_ascii_case("repeat") => {
+                Some(Self::Wrap)
+            }
+            v if v.eq_ignore_ascii_case("clamp") => Some(Self::Clamp),
+            v if v.eq_ignore_ascii_case("mirror") || v.eq_ignore_ascii_case("mirrored") => {
+                Some(Self::Mirror)
+            }
+            _ => None,
+        }
+    }
+}
 impl TryFrom<u8> for StdTextureSamplerAddressingMode {
     type Error = u8;
 
@@ -198,6 +212,15 @@ pub enum StdTextureSamplerFilteringMode {
     Nearest,
     #[default]
     Linear,
+}
+impl StdTextureSamplerFilteringMode {
+    pub const fn parse_meta_value(v: &str) -> Option<Self> {
+        match v {
+            v if v.eq_ignore_ascii_case("nearest") => Some(Self::Nearest),
+            v if v.eq_ignore_ascii_case("linear") => Some(Self::Linear),
+            _ => None,
+        }
+    }
 }
 impl TryFrom<u8> for StdTextureSamplerFilteringMode {
     type Error = u8;
