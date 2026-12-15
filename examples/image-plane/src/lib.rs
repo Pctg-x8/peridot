@@ -7,7 +7,8 @@ use peridot::{CBSubmissionType, CommandBundle, align2};
 use peridot_math::{Matrix4F32, QuaternionF32, Vector3F32, Zero};
 use peridot_runtime_asset_manager::{
     AssetResourceHandle, RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeShader,
-    RuntimeShaderMaterialVkDescriptorSlot, RuntimeTexture2D, TypedAssetResourceHandle,
+    RuntimeShaderMaterialVkDescriptorSlot, RuntimeTexture2D, RuntimeTextureSamplerKey,
+    TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -2394,5 +2395,29 @@ impl StagingScratchBuffer {
         }
 
         todo!("expand scratch buffer")
+    }
+}
+
+pub struct VulkanSamplerCache {
+    pub samplers: HashMap<RuntimeTextureSamplerKey, br::SamplerObject<peridot::VulkanGfx>>,
+}
+impl VulkanSamplerCache {
+    pub fn new() -> Self {
+        Self {
+            samplers: HashMap::new(),
+        }
+    }
+
+    pub fn query(
+        &mut self,
+        key: RuntimeTextureSamplerKey,
+        gfx: &peridot::VulkanGfx,
+    ) -> &br::SamplerObject<peridot::VulkanGfx> {
+        self.samplers.entry(key).or_insert_with_key(|k| {
+            br::SamplerObject::new(gfx.clone(), &unsafe {
+                br::SamplerCreateInfo::from_raw(k.make_vk_create_info())
+            })
+            .expect("sampler.create")
+        })
     }
 }
