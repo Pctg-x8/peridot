@@ -10,6 +10,9 @@ use peridot::{
 use std::convert::{TryFrom, TryInto};
 use std::io::{BufReader, Read, Seek, Write};
 
+#[cfg(feature = "asset-processing")]
+pub mod asset_processing;
+
 fn load_image<D>(decoder: D) -> ImageResult<DecodedPixelData>
 where
     D: ImageDecoder,

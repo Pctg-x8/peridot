@@ -234,12 +234,6 @@ impl AssetProcessor {
         "io.ct2.peridot.sprite-atlas.generated-texture-asset-id";
     const META_GENERATED_SPRITE_ASSET_ID_KEY: &str =
         "io.ct2.peridot.sprite-atlas.generated-sprite-asset-id";
-
-    const META_OPT_SMP_MIN_FILTER_KEY: &str = "io.ct2.peridot.sprite-atlas.sampler.min-filter";
-    const META_OPT_SMP_MAG_FILTER_KEY: &str = "io.ct2.peridot.sprite-atlas.sampler.mag-filter";
-    const META_OPT_SMP_ADDRESSING_U_KEY: &str = "io.ct2.peridot.sprite-atlas.sampler.addressing.u";
-    const META_OPT_SMP_ADDRESSING_V_KEY: &str = "io.ct2.peridot.sprite-atlas.sampler.addressing.v";
-    const META_OPT_SMP_ADDRESSING_W_KEY: &str = "io.ct2.peridot.sprite-atlas.sampler.addressing.w";
 }
 #[cfg(feature = "with-asset-processing")]
 impl peridot_asset_processing::AssetProcessor for AssetProcessor {
@@ -444,48 +438,6 @@ impl peridot_asset_processing::AssetProcessor for AssetProcessor {
             out_sprites.insert(id, sprite_asset_id);
         }
 
-        let mut sampler = peridot_image::StdTextureSamplerConfig::default();
-        if let Some(v) = metadata.get(Self::META_OPT_SMP_MIN_FILTER_KEY) {
-            sampler.min_filter =
-                peridot_image::StdTextureSamplerFilteringMode::parse_meta_value(v.trim())
-                    .unwrap_or_else(|| {
-                        tracing::warn!(value = ?v, "invalid min-filter value");
-                        Default::default()
-                    });
-        }
-        if let Some(v) = metadata.get(Self::META_OPT_SMP_MAG_FILTER_KEY) {
-            sampler.mag_filter =
-                peridot_image::StdTextureSamplerFilteringMode::parse_meta_value(v.trim())
-                    .unwrap_or_else(|| {
-                        tracing::warn!(value = ?v, "invalid mag-filter value");
-                        Default::default()
-                    });
-        }
-        if let Some(v) = metadata.get(Self::META_OPT_SMP_ADDRESSING_U_KEY) {
-            sampler.addressing_u =
-                peridot_image::StdTextureSamplerAddressingMode::parse_meta_value(v.trim())
-                    .unwrap_or_else(|| {
-                        tracing::warn!(value = ?v, "invalid addressing value");
-                        Default::default()
-                    });
-        }
-        if let Some(v) = metadata.get(Self::META_OPT_SMP_ADDRESSING_V_KEY) {
-            sampler.addressing_v =
-                peridot_image::StdTextureSamplerAddressingMode::parse_meta_value(v.trim())
-                    .unwrap_or_else(|| {
-                        tracing::warn!(value = ?v, "invalid addressing value");
-                        Default::default()
-                    });
-        }
-        if let Some(v) = metadata.get(Self::META_OPT_SMP_ADDRESSING_W_KEY) {
-            sampler.addressing_w =
-                peridot_image::StdTextureSamplerAddressingMode::parse_meta_value(v.trim())
-                    .unwrap_or_else(|| {
-                        tracing::warn!(value = ?v, "invalid addressing value");
-                        Default::default()
-                    });
-        }
-
         let mut ktx = ktx::Texture2::new(
             &ktx::ffi::ktxTextureCreateInfo {
                 glInternalformat: 0,
@@ -517,7 +469,7 @@ impl peridot_asset_processing::AssetProcessor for AssetProcessor {
             .inspect_err(|e| tracing::error!(reason = ?e, "Failed to deflate ktx2 texture"))?;
         peridot_image::StdTexture2DAssetGenerated {
             tex: ktx,
-            sampler,
+            sampler: peridot_image::StdTextureSamplerConfig::from_metadata(metadata),
             buf: &pixels,
         }
         .write(
