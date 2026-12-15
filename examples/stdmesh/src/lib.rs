@@ -1,7 +1,4 @@
-use bedrock::{
-    self as br, CommandBufferMut, DescriptorPoolMut, Device, RenderPass, TypedVulkanStructure,
-    VkHandle,
-};
+use bedrock::{self as br, CommandBufferMut, DescriptorPoolMut, Device, RenderPass, VkHandle};
 use peridot::math::One;
 use peridot_runtime_asset_manager::RuntimeAssetManager;
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
@@ -84,12 +81,7 @@ pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e
             br::PipelineStageFlags::BOTTOM_OF_PIPE,
             br::PipelineStageFlags::TRANSFER,
             0,
-            &[br::vk::VkMemoryBarrier {
-                sType: br::vk::VkMemoryBarrier::TYPE,
-                pNext: core::ptr::null(),
-                srcAccessMask: 0,
-                dstAccessMask: br::AccessFlags::TRANSFER.write,
-            }],
+            &[br::MemoryBarrier::new(0, br::AccessFlags::TRANSFER.write)],
             &[],
             &[],
         )
@@ -111,14 +103,12 @@ pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e
             br::PipelineStageFlags::TRANSFER,
             br::PipelineStageFlags::VERTEX_INPUT | br::PipelineStageFlags::VERTEX_SHADER,
             0,
-            &[br::vk::VkMemoryBarrier {
-                sType: br::vk::VkMemoryBarrier::TYPE,
-                pNext: core::ptr::null(),
-                srcAccessMask: br::AccessFlags::TRANSFER.write,
-                dstAccessMask: br::AccessFlags::VERTEX_ATTRIBUTE_READ
+            &[br::MemoryBarrier::new(
+                br::AccessFlags::TRANSFER.write,
+                br::AccessFlags::VERTEX_ATTRIBUTE_READ
                     | br::AccessFlags::INDEX_READ
                     | br::AccessFlags::UNIFORM_READ,
-            }],
+            )],
             &[],
             &[],
         )
