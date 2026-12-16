@@ -1,0 +1,442 @@
+use core::num::NonZeroUsize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use bedrock as br;
+use peridot_math::{
+    Matrix4, Matrix4F32, One, ProjectionMethod, Quaternion, QuaternionF32, Vector2, Vector3,
+    Vector3F32, Zero,
+};
+use peridot_runtime_asset_manager::{
+    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, TypedAssetResourceHandle,
+};
+use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
+
+use crate::{Engine, MaterialPropertyBlock};
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct EntityHandle(NonZeroUsize);
+impl EntityHandle {
+    #[inline(always)]
+    pub fn modify_transform<'a>(&self, e: &'a mut Engine) -> &'a mut TransformData {
+        e.object_storage.modify_transform(*self)
+    }
+
+    #[inline(always)]
+    pub fn set_render_data(&self, data: EntityRenderData, e: &mut Engine) {
+        *e.object_storage
+            .modify_render_data(*self, &e.runtime_asset_manager) = Some(data);
+    }
+
+    #[inline(always)]
+    pub fn set_camera(&self, data: CameraData, e: &mut Engine) {
+        e.object_storage.set_camera(*self, data)
+    }
+}
+
+pub struct EntityData {
+    pub graphic_device_uniform_offset: Option<usize>,
+    pub transform: TransformHandle,
+    pub render_data: Option<EntityRenderData>,
+    pub camera: Option<CameraHandle>,
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TransformHandle(NonZeroUsize);
+
+pub struct TransformData {
+    bound_entity: EntityHandle,
+    parent: Option<TransformHandle>,
+    pub position: Vector3F32,
+    pub rotation: QuaternionF32,
+    pub scale: Vector3F32,
+}
+impl TransformData {
+    pub fn build_matrix(&self) -> Matrix4F32 {
+        Matrix4::trs(self.position, self.rotation, self.scale)
+    }
+}
+
+pub struct EntityRenderData {
+    pub mesh: TypedAssetResourceHandle<RuntimeMesh>,
+    pub material: TypedAssetResourceHandle<RuntimeMaterial>,
+    pub material_property_block: MaterialPropertyBlock,
+    pub order_override: Option<i32>,
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CameraHandle(NonZeroUsize);
+
+pub struct CameraData {
+    pub projection_method: ProjectionMethod,
+    pub depth_range: core::range::Range<f32>,
+    pub output_size: Vector2<u32>,
+    pub order: i32,
+}
+
+struct CameraInternalData {
+    pub bound_entity: EntityHandle,
+    pub graphic_device_data_slot_index: Option<usize>,
+}
+
+pub struct ObjectDataStorage {
+    entities: Vec<EntityData>,
+    transforms: Vec<TransformData>,
+    dirty_transform_handles: HashSet<TransformHandle>,
+    cameras: Vec<CameraData>,
+    camera_internals: Vec<CameraInternalData>,
+    dirty_camera_handles: HashMap<CameraHandle, Option<i32>>,
+    dirty_render_data: HashMap<EntityHandle, Option<i32>>,
+    pub ordered_cameras: BTreeMap<i32, HashSet<CameraHandle>>,
+    dirty_ordered_camera: bool,
+    pub ordered_render_entities: BTreeMap<i32, HashSet<EntityHandle>>,
+    dirty_ordered_render_entities: bool,
+}
+impl ObjectDataStorage {
+    pub fn new() -> Self {
+        Self {
+            entities: Vec::with_capacity(1024),
+            transforms: Vec::with_capacity(1024),
+            dirty_transform_handles: HashSet::new(),
+            cameras: Vec::with_capacity(8),
+            camera_internals: Vec::with_capacity(8),
+            dirty_camera_handles: HashMap::new(),
+            dirty_render_data: HashMap::new(),
+            ordered_cameras: BTreeMap::new(),
+            dirty_ordered_camera: true,
+            ordered_render_entities: BTreeMap::new(),
+            dirty_ordered_render_entities: true,
+        }
+    }
+
+    pub fn create_entity(&mut self) -> EntityHandle {
+        let entity_handle =
+            EntityHandle(unsafe { NonZeroUsize::new_unchecked(self.entities.len() + 1) });
+        let transform_handle =
+            TransformHandle(unsafe { NonZeroUsize::new_unchecked(self.transforms.len() + 1) });
+        self.transforms.push(TransformData {
+            bound_entity: entity_handle,
+            parent: None,
+            position: Vector3::ZERO,
+            rotation: Quaternion::ONE,
+            scale: Vector3::ONE,
+        });
+        self.entities.push(EntityData {
+            graphic_device_uniform_offset: None,
+            transform: transform_handle,
+            render_data: None,
+            camera: None,
+        });
+
+        // should update for newly-created objects
+        self.dirty_transform_handles.insert(transform_handle);
+
+        entity_handle
+    }
+
+    pub fn get_transform(&self, entity: EntityHandle) -> &TransformData {
+        &self.transforms[self.entities[entity.0.get() - 1].transform.0.get() - 1]
+    }
+
+    pub fn modify_transform(&mut self, entity: EntityHandle) -> &mut TransformData {
+        let t = self.entities[entity.0.get() - 1].transform;
+
+        self.dirty_transform_handles.insert(t);
+        &mut self.transforms[t.0.get() - 1]
+    }
+
+    pub fn get_render_data(&self, entity: EntityHandle) -> &Option<EntityRenderData> {
+        &self.entities[entity.0.get() - 1].render_data
+    }
+
+    pub fn get_render_data_mut(&mut self, entity: EntityHandle) -> &mut Option<EntityRenderData> {
+        &mut self.entities[entity.0.get() - 1].render_data
+    }
+
+    pub fn modify_render_data(
+        &mut self,
+        entity: EntityHandle,
+        asset_mgr: &RuntimeAssetManager,
+    ) -> &mut Option<EntityRenderData> {
+        self.dirty_render_data.entry(entity).or_insert_with(|| {
+            self.entities[entity.0.get() - 1]
+                .render_data
+                .as_ref()
+                .map(|rd| {
+                    rd.order_override.unwrap_or_else(|| {
+                        asset_mgr
+                            .get_typed(
+                                &asset_mgr
+                                    .get_typed(&rd.material)
+                                    .expect("invalid material ref")
+                                    .shader,
+                            )
+                            .expect("invalid shader ref")
+                            .asset
+                            .render_order
+                    })
+                })
+        });
+
+        &mut self.entities[entity.0.get() - 1].render_data
+    }
+
+    pub fn set_camera(&mut self, entity: EntityHandle, data: CameraData) {
+        match self.entities[entity.0.get() - 1].camera {
+            Some(c) => {
+                debug_assert_eq!(
+                    entity,
+                    self.camera_internals[c.0.get() - 1].bound_entity,
+                    "internal state drifting"
+                );
+
+                let before_order = self.cameras[c.0.get() - 1].order;
+                self.cameras[c.0.get() - 1] = data;
+                self.dirty_camera_handles
+                    .entry(c)
+                    .or_insert(Some(before_order));
+            }
+            None => {
+                // new camera
+                self.cameras.push(data);
+                self.camera_internals.push(CameraInternalData {
+                    bound_entity: entity,
+                    graphic_device_data_slot_index: None,
+                });
+                let camera_handle =
+                    CameraHandle(unsafe { NonZeroUsize::new_unchecked(self.cameras.len()) });
+                self.entities[entity.0.get() - 1].camera = Some(camera_handle);
+                self.dirty_camera_handles
+                    .entry(camera_handle)
+                    .or_insert(None);
+            }
+        }
+    }
+
+    pub fn get_camera(&self, entity: EntityHandle) -> Option<&CameraData> {
+        self.entities[entity.0.get() - 1]
+            .camera
+            .map(|x| &self.cameras[x.0.get() - 1])
+    }
+
+    pub fn get_camera_direct(&self, handle: CameraHandle) -> &CameraData {
+        &self.cameras[handle.0.get() - 1]
+    }
+
+    pub fn sync_graphic_device_data(
+        &mut self,
+        gfx: &mut crate::gfx::vk::GfxDevice,
+        asset_mgr: &RuntimeAssetManager,
+    ) -> SyncGraphicDeviceData {
+        let mut extreq = SyncGraphicDeviceData {
+            object_uniform_copies: Vec::new(),
+            camera_uniform_copies: Vec::new(),
+            entity_render_data_uniform_copies: Vec::new(),
+            descriptor_update_required_entities: Vec::new(),
+            invalidate_render_commands: false,
+        };
+
+        // TODO: 親子関係を洗い出して、親から処理する必要がある
+        for t in self.dirty_transform_handles.drain() {
+            let transform = &self.transforms[t.0.get() - 1];
+
+            if let Some(h) = self.entities[transform.bound_entity.0.get() - 1].camera {
+                // update camera data(transform changed)
+                self.dirty_camera_handles
+                    .entry(h)
+                    .or_insert(Some(self.cameras[h.0.get() - 1].order));
+            }
+
+            if let Some(_) = self.entities[transform.bound_entity.0.get() - 1].render_data {
+                let uniform_offset = *self.entities[transform.bound_entity.0.get() - 1]
+                    .graphic_device_uniform_offset
+                    .get_or_insert_with(|| gfx.object_uniform_buffer.allocate());
+                let staging_offset = gfx.staging_scratch_buffer.push_data(ObjectParameters {
+                    transform_matrix: transform.build_matrix(),
+                });
+                extreq.object_uniform_copies.push((
+                    uniform_offset,
+                    staging_offset,
+                    size_of::<ObjectParameters>(),
+                ));
+            }
+        }
+
+        for (c, before_order) in self.dirty_camera_handles.drain() {
+            let camera = &mut self.cameras[c.0.get() - 1];
+            let camera_internal = &mut self.camera_internals[c.0.get() - 1];
+            let transform = &self.transforms[self.entities
+                [camera_internal.bound_entity.0.get() - 1]
+                .transform
+                .0
+                .get()
+                - 1];
+
+            let uniform_offset = *camera_internal
+                .graphic_device_data_slot_index
+                .get_or_insert_with(|| gfx.camera_param_buffer.alloc());
+            let staging_offset = gfx.staging_scratch_buffer.push_data(CameraParameters {
+                view_projection_matrix: peridot_math::Camera {
+                    projection: Some(camera.projection_method.clone()),
+                    depth_range: camera.depth_range.into(),
+                    position: transform.position,
+                    rotation: transform.rotation,
+                }
+                .view_projection_matrix(camera.output_size.0 as f32 / camera.output_size.1 as f32),
+            });
+            extreq
+                .camera_uniform_copies
+                .push((uniform_offset, staging_offset));
+
+            match (before_order, camera.order) {
+                (Some(b), a) if b == a => { /* nop(no changes) */ }
+                (Some(b), a) => {
+                    // reorder
+                    let should_remove = if let Some(d) = self.ordered_cameras.get_mut(&b) {
+                        d.remove(&c);
+                        d.is_empty()
+                    } else {
+                        false
+                    };
+                    if should_remove {
+                        self.ordered_cameras.remove(&b);
+                    }
+
+                    self.ordered_cameras
+                        .entry(a)
+                        .or_insert_with(HashSet::new)
+                        .insert(c);
+                    self.dirty_ordered_camera = true;
+                }
+                (None, a) => {
+                    // added
+                    self.ordered_cameras
+                        .entry(a)
+                        .or_insert_with(HashSet::new)
+                        .insert(c);
+                    self.dirty_ordered_camera = true;
+                }
+            }
+        }
+
+        for (e, org_order) in self.dirty_render_data.drain() {
+            match (org_order, &self.entities[e.0.get() - 1].render_data) {
+                (None, None) => { /* nop(no changes?) */ }
+                (Some(ord), None) => {
+                    // removed
+                    let should_remove = if let Some(d) = self.ordered_render_entities.get_mut(&ord)
+                    {
+                        d.remove(&e);
+                        d.is_empty()
+                    } else {
+                        false
+                    };
+                    if should_remove {
+                        self.ordered_render_entities.remove(&ord);
+                    }
+                    self.dirty_ordered_render_entities = true;
+                }
+                (None, Some(rd)) => {
+                    // added
+                    self.ordered_render_entities
+                        .entry(rd.order_override.unwrap_or_else(|| {
+                            asset_mgr
+                                .get_typed(
+                                    &asset_mgr
+                                        .get_typed(&rd.material)
+                                        .expect("invalid material ref")
+                                        .shader,
+                                )
+                                .expect("invalid shader ref")
+                                .asset
+                                .render_order
+                        }))
+                        .or_insert_with(HashSet::new)
+                        .insert(e);
+                    self.dirty_ordered_render_entities = true;
+                }
+                (Some(ord), Some(rd)) => {
+                    // maybe reorder
+                    let new_ord = rd.order_override.unwrap_or_else(|| {
+                        asset_mgr
+                            .get_typed(
+                                &asset_mgr
+                                    .get_typed(&rd.material)
+                                    .expect("invalid material ref")
+                                    .shader,
+                            )
+                            .expect("invalid shader ref")
+                            .asset
+                            .render_order
+                    });
+                    if ord != new_ord {
+                        // reorder
+                        let should_remove =
+                            if let Some(d) = self.ordered_render_entities.get_mut(&ord) {
+                                d.remove(&e);
+                                d.is_empty()
+                            } else {
+                                false
+                            };
+                        if should_remove {
+                            self.ordered_render_entities.remove(&ord);
+                        }
+                        self.ordered_render_entities
+                            .entry(new_ord)
+                            .or_insert_with(HashSet::new)
+                            .insert(e);
+
+                        self.dirty_ordered_render_entities = true;
+                    }
+                }
+            }
+
+            let render_data_uniform_copies = self.entities[e.0.get() - 1]
+                .render_data
+                .iter_mut()
+                .flat_map(|rd| {
+                    rd.material_property_block
+                        .dirty_uniform_property_staging_offset
+                        .drain()
+                        .map(|(_, (so, r#do, size))| (so, r#do, size))
+                })
+                .collect::<Vec<_>>();
+            if !render_data_uniform_copies.is_empty() {
+                extreq
+                    .entity_render_data_uniform_copies
+                    .push((e, render_data_uniform_copies));
+            }
+
+            if self.entities[e.0.get() - 1]
+                .render_data
+                .as_ref()
+                .is_some_and(|x| {
+                    !x.material_property_block
+                        .dirty_tex2d_property_write_batch_offset
+                        .is_empty()
+                })
+            {
+                extreq.descriptor_update_required_entities.push(e);
+            }
+        }
+
+        let dirty_ordered_render_entities =
+            core::mem::replace(&mut self.dirty_ordered_render_entities, false);
+        let dirty_ordered_camera = core::mem::replace(&mut self.dirty_ordered_camera, false);
+        if dirty_ordered_render_entities || dirty_ordered_camera {
+            extreq.invalidate_render_commands = true;
+        }
+
+        extreq
+    }
+}
+
+pub struct SyncGraphicDeviceData {
+    pub object_uniform_copies: Vec<(usize, usize, usize)>,
+    pub camera_uniform_copies: Vec<(usize, usize)>,
+    pub entity_render_data_uniform_copies: Vec<(EntityHandle, Vec<(usize, br::DeviceSize, usize)>)>,
+    pub descriptor_update_required_entities: Vec<EntityHandle>,
+    pub invalidate_render_commands: bool,
+}

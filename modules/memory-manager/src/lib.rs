@@ -455,7 +455,7 @@ impl MemoryManager {
     const SMALL_ALLOCATION_THRESHOLD: u64 = 1024 * 1024;
     const NEW_MANAGED_ALLOCATION_SIZE: u64 = 4 * Self::SMALL_ALLOCATION_THRESHOLD;
 
-    pub fn new(e: &peridot::Graphics) -> Self {
+    pub fn new(e: &peridot::VulkanGfx) -> Self {
         let features = e.adapter_available_features();
         let limits = e.adapter_limits();
         let memory_properties = e.adapter_memory_properties();
