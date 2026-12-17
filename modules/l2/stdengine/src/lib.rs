@@ -322,25 +322,58 @@ pub fn populate_render_commands(
 
     for &camera_handle in e.object_storage.ordered_cameras.values().flatten() {
         let camera = e.object_storage.get_camera_direct(camera_handle);
+        let camera_internal = &e.object_storage.camera_internals[camera_handle.0.get() - 1];
         let screen_size = camera.output_size;
         // TODO: defined by camera(composite graph)
+        let mut attachment_descriptions =
+            vec![crate::gfx::vk::VulkanGfxRenderPassAttachmentDescription {
+                format: e.final_rt.format,
+                layout: backbuffer_fin_layout.from_undefined(),
+                load_op: br::LoadOp::Clear,
+                store_op: br::StoreOp::Store,
+                stencil_load_op: br::LoadOp::DontCare,
+                stencil_store_op: br::StoreOp::DontCare,
+            }];
+        let mut framebuffer_attachments =
+            vec![e.final_rt.image_views[target_backbuffer_index as usize].as_transparent_ref()];
+        let mut clear_values = vec![br::ClearValue::color_f32([0.0; 4])];
+        let main_subpass_depth_stencil_attachment = if let Some(x) = camera.depth_buffer_format {
+            attachment_descriptions.push(
+                crate::gfx::vk::VulkanGfxRenderPassAttachmentDescription {
+                    format: x,
+                    layout: br::ImageLayout::DepthStencilAttachmentOpt.from_undefined(),
+                    load_op: br::LoadOp::Clear,
+                    store_op: br::StoreOp::DontCare,
+                    stencil_load_op: br::LoadOp::DontCare,
+                    stencil_store_op: br::StoreOp::DontCare,
+                },
+            );
+            framebuffer_attachments.push(
+                camera_internal
+                    .depth_buffer
+                    .as_ref()
+                    .expect("no depth buffer setup")
+                    .gfx_resource
+                    .as_transparent_ref(),
+            );
+            clear_values.push(br::ClearValue::depth_stencil(1.0, 0));
+
+            Some(br::AttachmentReference::new(
+                attachment_descriptions.len() as u32 - 1,
+                br::ImageLayout::DepthStencilAttachmentOpt,
+            ))
+        } else {
+            None
+        };
         let render_pass = e.gfx.render_pass_store.query(
             crate::gfx::vk::VulkanGfxRenderPassShape {
-                attachment_descriptions: vec![
-                    crate::gfx::vk::VulkanGfxRenderPassAttachmentDescription {
-                        format: e.final_rt.format,
-                        layout: backbuffer_fin_layout.from_undefined(),
-                        load_op: br::LoadOp::Clear,
-                        store_op: br::StoreOp::Store,
-                        stencil_load_op: br::LoadOp::DontCare,
-                        stencil_store_op: br::StoreOp::DontCare,
-                    },
-                ],
+                attachment_descriptions,
                 subpass_descriptions: vec![crate::gfx::vk::VulkanGfxRenderPassSubpassDescription {
                     color_attachments: vec![br::AttachmentReference::new(
                         0,
                         br::ImageLayout::ColorAttachmentOpt,
                     )],
+                    depth_stencil_attachment: main_subpass_depth_stencil_attachment,
                     ..Default::default()
                 }],
                 subpass_dependencies: vec![crate::gfx::vk::VulkanGfxRenderPassSubpassDependency {
@@ -356,7 +389,7 @@ pub fn populate_render_commands(
         );
         let framebuffer = e.gfx.framebuffer_store.query(
             render_pass,
-            vec![&e.final_rt.image_views[target_backbuffer_index as usize]],
+            framebuffer_attachments,
             screen_size.0,
             screen_size.1,
             &e.gfx.base,
@@ -366,7 +399,7 @@ pub fn populate_render_commands(
                 render_pass,
                 framebuffer,
                 br::Extent2D::from(screen_size).into_rect(br::Offset2D::ZERO),
-                &[br::ClearValue::color([0.0; 4])],
+                &clear_values,
             ),
             br::SubpassContents::Inline,
         );
@@ -375,9 +408,13 @@ pub fn populate_render_commands(
         // TODO: filtering by camera
         for (_, xs) in &e.object_storage.ordered_render_entities {
             for &entity in xs {
+                let entity_ref = &e.object_storage.entities[entity.0.get() - 1];
                 let Some(rd) = e.object_storage.get_render_data(entity).as_ref() else {
                     continue;
                 };
+                let object_uniform_offset = entity_ref
+                    .graphic_device_uniform_offset
+                    .expect("object uniform not assigned");
 
                 let mat_ref = e
                     .runtime_asset_manager
@@ -418,7 +455,7 @@ pub fn populate_render_commands(
                         &pl,
                         0,
                         &[e.gfx.camera_param_dsl0, e.gfx.object_param_dsl0],
-                        &[0, 0],
+                        &[0, object_uniform_offset as _],
                     )
                     .bind_descriptor_sets(
                         br::PipelineBindPoint::Graphics,

@@ -19,6 +19,7 @@ pub enum MaterialPropertySlot<ExternalAssetRef> {
     Float4(Vector4F32),
     Float4x4(Matrix4F32),
     Texture2D(ExternalAssetRef),
+    Sprite2D(ExternalAssetRef),
 }
 impl MaterialPropertySlot<AssetID> {
     fn write(&self, w: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
@@ -71,6 +72,9 @@ impl MaterialPropertySlot<AssetID> {
             ),
             Self::Texture2D(r) => {
                 write_vectored_all(w, &mut [IoSlice::new(&[0x80]), IoSlice::new(r.as_bytes())])
+            }
+            Self::Sprite2D(r) => {
+                write_vectored_all(w, &mut [IoSlice::new(&[0x81]), IoSlice::new(r.as_bytes())])
             }
         }
     }
@@ -219,6 +223,14 @@ impl MaterialPropertySlot<AssetID> {
                 // AssetID is byte-order unaware
 
                 Ok(Self::Texture2D(unsafe { asset_id.assume_init() }))
+            }
+            0x81 => {
+                let mut asset_id = core::mem::MaybeUninit::<AssetID>::uninit();
+                read_vectored_all(r, &mut [mkioslicem(&mut asset_id)])?;
+
+                // AssetID is byte-order unaware
+
+                Ok(Self::Sprite2D(unsafe { asset_id.assume_init() }))
             }
             v => panic!("unknown type byte: 0x{v:02x}"),
         }

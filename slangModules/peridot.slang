@@ -23,6 +23,15 @@ public struct VertexShaderContext {
 
 public struct FragmentShaderContext {}
 
+public struct Sprite2D {
+  public Sampler2D texture;
+  public float4 uvst;
+
+  public inline func convertUV(float2 uv01)->float2 {
+    return uv01 * this.uvst.xy + this.uvst.zw;
+  }
+}
+
 public enum BlendFactor {
   SrcAlpha = 0,
   DstAlpha = 1,

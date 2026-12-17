@@ -7,6 +7,7 @@ use peridot_image::StdTexture2DAsset;
 use peridot_material::{
     CullingMode, MaterialAsset, MaterialPropertyBlock, MaterialPropertySlot, PrimitiveOrder,
 };
+use peridot_sprite_atlas::SpriteAsset;
 
 pub struct RuntimeAssetManager {
     loaded_assets: HashMap<peridot::AssetID, AssetResourceHandle>,
@@ -396,7 +397,7 @@ impl AssetResourceType for peridot_image::StdTexture2DAsset {
         // TODO: batch gfx resource allocation and uploading
         let gfx_resource = mm
             .allocate_device_local_image(
-                engine.graphics(),
+                engine.graphics().device(),
                 br::ImageCreateInfo::new(
                     br::Extent2D { width, height },
                     br::vk::VK_FORMAT_BC7_SRGB_BLOCK,
@@ -1419,6 +1420,13 @@ impl AssetResourceType for MaterialAsset {
                         .load_by_id::<StdTexture2DAsset>(&r, engine, mm)
                         .expect("dep prop tex2d")
                         .expect("no dep prop tex2d")
+                        .into_untyped(),
+                ),
+                MaterialPropertySlot::Sprite2D(r) => MaterialPropertySlot::Sprite2D(
+                    dep_loader
+                        .load_by_id::<SpriteAsset>(&r, engine, mm)
+                        .expect("dep prop sprite2d")
+                        .expect("no dep prop sprite2d")
                         .into_untyped(),
                 ),
             };

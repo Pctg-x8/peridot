@@ -27,6 +27,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             },
             depth_range: (0.1f32..10.0f32).into(),
             output_size: std_engine.final_rt_size(),
+            depth_buffer_format: None,
             order: 0,
         },
         &mut std_engine,
@@ -48,7 +49,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         EntityRenderData {
             mesh: plane_mesh,
             material: mat,
-            material_property_block: MaterialPropertyBlock::new(&mut std_engine, mat),
+            material_property_block: MaterialPropertyBlock::new(&mut std_engine, mat, Default::default()),
             order_override: None,
         },
         &mut std_engine,

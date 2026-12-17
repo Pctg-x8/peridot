@@ -7,7 +7,7 @@ use peridot_math::{
     Vector3F32, Zero,
 };
 use peridot_runtime_asset_manager::{
-    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, TypedAssetResourceHandle,
+    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeSprite, TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 
@@ -15,7 +15,7 @@ use crate::{Engine, MaterialPropertyBlock};
 
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct EntityHandle(NonZeroUsize);
+pub struct EntityHandle(pub(crate) NonZeroUsize);
 impl EntityHandle {
     #[inline(always)]
     pub fn modify_transform<'a>(&self, e: &'a mut Engine) -> &'a mut TransformData {
@@ -29,8 +29,46 @@ impl EntityHandle {
     }
 
     #[inline(always)]
+    pub fn modify_render_data<'a>(&self, e: &'a mut Engine) -> Option<ModifyEntityRenderData<'a>> {
+        let Some(d) = e
+            .object_storage
+            .modify_render_data(*self, &e.runtime_asset_manager)
+        else {
+            // no render data bound
+            return None;
+        };
+
+        Some(ModifyEntityRenderData {
+            data: d,
+            gfx: &mut e.gfx,
+            runtime_asset_manager: &e.runtime_asset_manager,
+        })
+    }
+
+    #[inline(always)]
     pub fn set_camera(&self, data: CameraData, e: &mut Engine) {
         e.object_storage.set_camera(*self, data)
+    }
+}
+
+pub struct ModifyEntityRenderData<'a> {
+    data: &'a mut EntityRenderData,
+    gfx: &'a mut crate::gfx::vk::GfxDevice,
+    runtime_asset_manager: &'a RuntimeAssetManager,
+}
+impl ModifyEntityRenderData<'_> {
+    #[inline(always)]
+    pub fn material_set_sprite2d(
+        &mut self,
+        name: String,
+        r: TypedAssetResourceHandle<RuntimeSprite>,
+    ) {
+        self.data.material_property_block.set_sprite2d_internal(
+            name,
+            r,
+            self.gfx,
+            self.runtime_asset_manager,
+        );
     }
 }
 
@@ -67,26 +105,34 @@ pub struct EntityRenderData {
 
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct CameraHandle(NonZeroUsize);
+pub struct CameraHandle(pub(crate) NonZeroUsize);
 
 pub struct CameraData {
     pub projection_method: ProjectionMethod,
     pub depth_range: core::range::Range<f32>,
     pub output_size: Vector2<u32>,
+    pub depth_buffer_format: Option<br::Format>,
     pub order: i32,
 }
 
-struct CameraInternalData {
+pub(crate) struct CameraActiveDepthBufferData {
+    pub gfx_resource: br::ImageViewObject<peridot_memory_manager::Image>,
+    pub size: Vector2<u32>,
+    pub format: br::Format,
+}
+
+pub(crate) struct CameraInternalData {
     pub bound_entity: EntityHandle,
     pub graphic_device_data_slot_index: Option<usize>,
+    pub depth_buffer: Option<CameraActiveDepthBufferData>,
 }
 
 pub struct ObjectDataStorage {
-    entities: Vec<EntityData>,
+    pub(crate) entities: Vec<EntityData>,
     transforms: Vec<TransformData>,
     dirty_transform_handles: HashSet<TransformHandle>,
     cameras: Vec<CameraData>,
-    camera_internals: Vec<CameraInternalData>,
+    pub(crate) camera_internals: Vec<CameraInternalData>,
     dirty_camera_handles: HashMap<CameraHandle, Option<i32>>,
     dirty_render_data: HashMap<EntityHandle, Option<i32>>,
     pub ordered_cameras: BTreeMap<i32, HashSet<CameraHandle>>,
@@ -204,6 +250,7 @@ impl ObjectDataStorage {
                 self.camera_internals.push(CameraInternalData {
                     bound_entity: entity,
                     graphic_device_data_slot_index: None,
+                    depth_buffer: None,
                 });
                 let camera_handle =
                     CameraHandle(unsafe { NonZeroUsize::new_unchecked(self.cameras.len()) });
@@ -289,6 +336,73 @@ impl ObjectDataStorage {
             extreq
                 .camera_uniform_copies
                 .push((uniform_offset, staging_offset));
+
+            match camera_internal.depth_buffer {
+                None => {
+                    if let Some(df) = camera.depth_buffer_format {
+                        // activate depth buffer
+                        let b = gfx
+                            .device_memory_manager
+                            .allocate_device_local_image(
+                                &gfx.base,
+                                br::ImageCreateInfo::new(
+                                    br::Extent2D::from(camera.output_size),
+                                    df,
+                                )
+                                .set_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+                            )
+                            .expect("camera.depth_buffer.create");
+
+                        camera_internal.depth_buffer = Some(CameraActiveDepthBufferData {
+                            gfx_resource: br::ImageViewBuilder::new(
+                                b,
+                                br::ImageSubresourceRange::new(br::AspectMask::DEPTH, 0..1, 0..1),
+                            )
+                            .create()
+                            .expect("camera.depth_buffer.view.create"),
+                            size: camera.output_size,
+                            format: df,
+                        });
+                    }
+                }
+                Some(ref x) => match camera.depth_buffer_format {
+                    None => {
+                        // release buffer
+                        camera_internal.depth_buffer = None;
+                    }
+                    Some(df2) => {
+                        if df2 != x.format || camera.output_size != x.size {
+                            // recreate
+                            let b = gfx
+                                .device_memory_manager
+                                .allocate_device_local_image(
+                                    &gfx.base,
+                                    br::ImageCreateInfo::new(
+                                        br::Extent2D::from(camera.output_size),
+                                        df2,
+                                    )
+                                    .set_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+                                )
+                                .expect("camera.depth_buffer.create");
+
+                            camera_internal.depth_buffer = Some(CameraActiveDepthBufferData {
+                                gfx_resource: br::ImageViewBuilder::new(
+                                    b,
+                                    br::ImageSubresourceRange::new(
+                                        br::AspectMask::DEPTH,
+                                        0..1,
+                                        0..1,
+                                    ),
+                                )
+                                .create()
+                                .expect("camera.depth_buffer.view.create"),
+                                size: camera.output_size,
+                                format: df2,
+                            });
+                        }
+                    }
+                },
+            }
 
             match (before_order, camera.order) {
                 (Some(b), a) if b == a => { /* nop(no changes) */ }

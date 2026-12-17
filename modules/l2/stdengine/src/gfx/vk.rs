@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, hash_map};
+use std::collections::{BTreeSet, HashMap, HashSet, hash_map};
 
 use bedrock::{
     self as br, DescriptorPoolMut, Device, DeviceMemoryMut, MemoryBound, RenderPass, VkHandle,
@@ -8,11 +8,11 @@ use peridot_material::MaterialPropertySlot;
 use peridot_memory_manager::MemoryManager;
 use peridot_runtime_asset_manager::{
     AssetResourceHandle, RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeShader,
-    RuntimeShaderMaterialVkDescriptorSlot, RuntimeTexture2D, RuntimeTextureSamplerKey,
-    TypedAssetResourceHandle,
+    RuntimeShaderMaterialVkDescriptorSlot, RuntimeSprite, RuntimeTexture2D,
+    RuntimeTextureSamplerKey, TypedAssetResourceHandle,
 };
 use peridot_shader::{
-    asset::AssetInputVariableType,
+    asset::{AssetInputVariableType, AssetMaterialPropertyVk},
     engine_params::{CameraParameters, ObjectParameters},
 };
 
@@ -126,6 +126,7 @@ impl GfxDevice {
 
 pub struct MaterialPropertyBlock {
     source_mat: TypedAssetResourceHandle<RuntimeMaterial>,
+    source_shader: TypedAssetResourceHandle<RuntimeShader>,
     pub descriptor_sets: Vec<br::DescriptorSet>,
     pub uniform_buffer: peridot_memory_manager::Buffer,
     pub property_overrides: HashMap<String, MaterialPropertySlot<AssetResourceHandle>>,
@@ -133,7 +134,30 @@ pub struct MaterialPropertyBlock {
     pub dirty_tex2d_property_write_batch_offset: HashMap<String, (usize, u32, u32)>,
 }
 impl MaterialPropertyBlock {
-    pub fn new(e: &mut Engine, source_mat: TypedAssetResourceHandle<RuntimeMaterial>) -> Self {
+    fn convert_property_name_mat_to_shader(mat_prop_name: &str) -> String {
+        let mut shader_prop_name = String::with_capacity(mat_prop_name.len());
+        let mut uppercase_next = false;
+        for c in mat_prop_name.chars() {
+            if c == '-' {
+                uppercase_next = true;
+                continue;
+            }
+
+            shader_prop_name.push(if core::mem::replace(&mut uppercase_next, false) {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            });
+        }
+
+        shader_prop_name
+    }
+
+    pub fn new(
+        e: &mut Engine,
+        source_mat: TypedAssetResourceHandle<RuntimeMaterial>,
+        initial_overrides: HashMap<String, MaterialPropertySlot<AssetResourceHandle>>,
+    ) -> Self {
         let source_mat_handle = source_mat;
         let source_mat = e
             .runtime_asset_manager
@@ -152,9 +176,7 @@ impl MaterialPropertyBlock {
                     .gfx
                     .material_descriptor_storage
                     .query_pool(bindings.clone(), &e.gfx.base);
-                dest_storage
-                    .try_alloc(&e.gfx.base)
-                    .expect("descriptor pool starving")
+                dest_storage.alloc(&e.gfx.base)
             })
             .collect::<Vec<_>>();
         let uniform_buffer = e
@@ -180,157 +202,312 @@ impl MaterialPropertyBlock {
         e.gfx.base.update_descriptor_sets(&descriptor_writes, &[]);
 
         // dirty all properties
+        let target_keys = initial_overrides
+            .keys()
+            .chain(source_mat.properties.map.keys())
+            .collect::<HashSet<_>>();
         let mut dirty_uniform_property_staging_offset = HashMap::new();
         let mut dirty_tex2d_property_write_batch_offset = HashMap::new();
-        for p in source_shader.asset.material_properties.iter() {
-            let mut material_property_name = String::with_capacity(p.name.len());
-            for c in p.name.chars() {
-                if c.is_ascii_uppercase() {
-                    material_property_name.push('-');
-                }
+        for mat_prop_name in target_keys {
+            let shader_prop_name = Self::convert_property_name_mat_to_shader(mat_prop_name);
 
-                material_property_name.push(c.to_ascii_lowercase());
-            }
-
-            let Some(prop_value) = source_mat.properties.map.get(&material_property_name) else {
-                continue;
-            };
-
-            match p.r#type {
-                AssetInputVariableType::Float => match *prop_value {
-                    MaterialPropertySlot::Float(v) => {
+            match *initial_overrides
+                .get(mat_prop_name)
+                .unwrap_or_else(|| &source_mat.properties.map[mat_prop_name])
+            {
+                MaterialPropertySlot::Float(v) => match source_shader
+                    .asset
+                    .material_properties
+                    .iter()
+                    .find(|x| x.name == shader_prop_name)
+                {
+                    None => {
+                        continue;
+                    }
+                    Some(&AssetMaterialPropertyVk {
+                        r#type: AssetInputVariableType::Float,
+                        ref descriptor,
+                        offset,
+                        ..
+                    }) => {
                         dirty_uniform_property_staging_offset.insert(
-                            material_property_name.clone(),
+                            mat_prop_name.clone(),
                             (
                                 e.gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
-                                    [&p.descriptor]
+                                    [descriptor]
                                     .start
-                                    + p.offset as br::DeviceSize,
+                                    + offset as br::DeviceSize,
                                 size_of_val(&v),
                             ),
                         );
                     }
                     _ => {
                         tracing::error!(
-                            name = p.name,
+                            name = mat_prop_name,
                             "incompatible material property slot with shader"
                         );
                     }
                 },
-                AssetInputVariableType::Float2 => match *prop_value {
-                    MaterialPropertySlot::Float2(v) => {
+                MaterialPropertySlot::Float2(v) => match source_shader
+                    .asset
+                    .material_properties
+                    .iter()
+                    .find(|x| x.name == shader_prop_name)
+                {
+                    None => {
+                        continue;
+                    }
+                    Some(&AssetMaterialPropertyVk {
+                        r#type: AssetInputVariableType::Float2,
+                        ref descriptor,
+                        offset,
+                        ..
+                    }) => {
                         dirty_uniform_property_staging_offset.insert(
-                            material_property_name.clone(),
+                            mat_prop_name.clone(),
                             (
                                 e.gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
-                                    [&p.descriptor]
+                                    [descriptor]
                                     .start
-                                    + p.offset as br::DeviceSize,
+                                    + offset as br::DeviceSize,
                                 size_of_val(&v),
                             ),
                         );
                     }
                     _ => {
                         tracing::error!(
-                            name = p.name,
+                            name = mat_prop_name,
                             "incompatible material property slot with shader"
                         );
                     }
                 },
-                AssetInputVariableType::Float3 => match *prop_value {
-                    MaterialPropertySlot::Float3(v) => {
+                MaterialPropertySlot::Float3(v) => match source_shader
+                    .asset
+                    .material_properties
+                    .iter()
+                    .find(|x| x.name == shader_prop_name)
+                {
+                    None => {
+                        continue;
+                    }
+                    Some(&AssetMaterialPropertyVk {
+                        r#type: AssetInputVariableType::Float3,
+                        ref descriptor,
+                        offset,
+                        ..
+                    }) => {
                         dirty_uniform_property_staging_offset.insert(
-                            material_property_name.clone(),
+                            mat_prop_name.clone(),
                             (
                                 e.gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
-                                    [&p.descriptor]
+                                    [descriptor]
                                     .start
-                                    + p.offset as br::DeviceSize,
+                                    + offset as br::DeviceSize,
                                 size_of_val(&v),
                             ),
                         );
                     }
                     _ => {
                         tracing::error!(
-                            name = p.name,
+                            name = mat_prop_name,
                             "incompatible material property slot with shader"
                         );
                     }
                 },
-                AssetInputVariableType::Float4 => match *prop_value {
-                    MaterialPropertySlot::Float4(v) => {
+                MaterialPropertySlot::Float4(v) => match source_shader
+                    .asset
+                    .material_properties
+                    .iter()
+                    .find(|x| x.name == shader_prop_name)
+                {
+                    None => {
+                        continue;
+                    }
+                    Some(&AssetMaterialPropertyVk {
+                        r#type: AssetInputVariableType::Float4,
+                        ref descriptor,
+                        offset,
+                        ..
+                    }) => {
                         dirty_uniform_property_staging_offset.insert(
-                            material_property_name.clone(),
+                            mat_prop_name.clone(),
                             (
                                 e.gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
-                                    [&p.descriptor]
+                                    [descriptor]
                                     .start
-                                    + p.offset as br::DeviceSize,
+                                    + offset as br::DeviceSize,
                                 size_of_val(&v),
                             ),
                         );
                     }
                     _ => {
                         tracing::error!(
-                            name = p.name,
+                            name = mat_prop_name,
                             "incompatible material property slot with shader"
                         );
                     }
                 },
-                AssetInputVariableType::Float4x4 => match prop_value {
-                    MaterialPropertySlot::Float4x4(v) => {
+                MaterialPropertySlot::Float4x4(ref v) => match source_shader
+                    .asset
+                    .material_properties
+                    .iter()
+                    .find(|x| x.name == shader_prop_name)
+                {
+                    None => {
+                        continue;
+                    }
+                    Some(&AssetMaterialPropertyVk {
+                        r#type: AssetInputVariableType::Float4x4,
+                        ref descriptor,
+                        offset,
+                        ..
+                    }) => {
                         let size = size_of_val(v);
-
                         dirty_uniform_property_staging_offset.insert(
-                            material_property_name.clone(),
+                            mat_prop_name.clone(),
                             (
                                 e.gfx.staging_scratch_buffer.push_data(v.clone()),
                                 source_shader.material_uniform_buffer_range_by_descriptor
-                                    [&p.descriptor]
+                                    [descriptor]
                                     .start
-                                    + p.offset as br::DeviceSize,
+                                    + offset as br::DeviceSize,
                                 size,
                             ),
                         );
                     }
                     _ => {
                         tracing::error!(
-                            name = p.name,
+                            name = mat_prop_name,
                             "incompatible material property slot with shader"
                         );
                     }
                 },
-                AssetInputVariableType::Texture2D => match prop_value {
-                    MaterialPropertySlot::Texture2D(_) => {
+                MaterialPropertySlot::Texture2D(_) => match source_shader
+                    .asset
+                    .material_properties
+                    .iter()
+                    .find(|x| x.name == shader_prop_name)
+                {
+                    None => {}
+                    Some(&AssetMaterialPropertyVk {
+                        r#type: AssetInputVariableType::Texture2D,
+                        ref descriptor,
+                        ..
+                    }) => {
                         dirty_tex2d_property_write_batch_offset.insert(
-                            material_property_name.clone(),
+                            mat_prop_name.clone(),
                             (
                                 e.gfx.descriptor_update_batcher.queue_write(),
-                                p.descriptor.set
+                                descriptor.set
                                     - source_shader.material_vk_descriptor_set_first_index,
-                                p.descriptor.binding,
+                                descriptor.binding,
                             ),
                         );
                     }
                     _ => {
                         tracing::error!(
-                            name = p.name,
+                            name = mat_prop_name,
                             "incompatible material property slot with shader"
                         );
                     }
                 },
+                MaterialPropertySlot::Sprite2D(r) => {
+                    // texture, uvstの2つを指定する
+                    let sprite_ref = e
+                        .runtime_asset_manager
+                        .get_of::<RuntimeSprite>(&r)
+                        .expect("invalid sprite ref");
+                    let uvst = sprite_ref.uvst(
+                        e.runtime_asset_manager
+                            .get_typed(&sprite_ref.dep_atlas)
+                            .expect("invalid sprite atlas ref"),
+                    );
+
+                    let texture_prop_name = format!("{shader_prop_name}.texture");
+                    let uvst_prop_name = format!("{shader_prop_name}.uvst");
+
+                    match source_shader
+                        .asset
+                        .material_properties
+                        .iter()
+                        .find(|x| x.name == texture_prop_name)
+                    {
+                        None => {
+                            tracing::warn!(shader_prop_name = ?texture_prop_name, "shader property not found");
+                        }
+                        Some(&AssetMaterialPropertyVk {
+                            r#type: AssetInputVariableType::Texture2D,
+                            ref descriptor,
+                            ..
+                        }) => {
+                            dirty_tex2d_property_write_batch_offset.insert(
+                                mat_prop_name.clone(),
+                                (
+                                    e.gfx.descriptor_update_batcher.queue_write(),
+                                    descriptor.set
+                                        - source_shader.material_vk_descriptor_set_first_index,
+                                    descriptor.binding,
+                                ),
+                            );
+                        }
+                        _ => {
+                            tracing::error!(
+                                name = mat_prop_name,
+                                subprop = "texture",
+                                "incompatible material property slot with shader"
+                            );
+                        }
+                    }
+                    match source_shader
+                        .asset
+                        .material_properties
+                        .iter()
+                        .find(|x| x.name == uvst_prop_name)
+                    {
+                        None => {
+                            tracing::warn!(shader_prop_name = ?uvst_prop_name, "shader property not found");
+                        }
+                        Some(&AssetMaterialPropertyVk {
+                            r#type: AssetInputVariableType::Float4,
+                            ref descriptor,
+                            offset,
+                            ..
+                        }) => {
+                            let size = size_of_val(&uvst);
+                            dirty_uniform_property_staging_offset.insert(
+                                mat_prop_name.clone(),
+                                (
+                                    e.gfx.staging_scratch_buffer.push_data(uvst),
+                                    source_shader.material_uniform_buffer_range_by_descriptor
+                                        [descriptor]
+                                        .start
+                                        + offset as br::DeviceSize,
+                                    size,
+                                ),
+                            );
+                        }
+                        _ => {
+                            tracing::error!(
+                                name = mat_prop_name,
+                                subprop = "uvst",
+                                "incompatible material property slot with shader"
+                            );
+                        }
+                    }
+                }
             }
         }
 
         Self {
             source_mat: source_mat_handle,
+            source_shader: source_mat.shader,
             descriptor_sets,
             uniform_buffer,
-            property_overrides: HashMap::new(),
+            property_overrides: initial_overrides,
             dirty_uniform_property_staging_offset,
             dirty_tex2d_property_write_batch_offset,
         }
@@ -373,9 +550,129 @@ impl MaterialPropertyBlock {
                             ])),
                     );
                 }
+                peridot_material::MaterialPropertySlot::Sprite2D(r) => {
+                    let res = asset_mgr
+                        .get_of::<RuntimeSprite>(r)
+                        .expect("invalid sprite ref");
+                    let res_tex = asset_mgr
+                        .get_typed(&res.dep_atlas)
+                        .expect("invalid sprite atlas ref");
+
+                    write_set[o].write(
+                        self.descriptor_sets[set as usize]
+                            .binding_at(binding)
+                            .write(br::DescriptorContents::CombinedImageSampler(vec![
+                                br::DescriptorImageInfo::new(
+                                    &res_tex.gfx_resource,
+                                    br::ImageLayout::ShaderReadOnlyOpt,
+                                )
+                                .with_unbounded_sampler(
+                                    gfx.sampler_store
+                                        .query(res_tex.sampler_key.clone(), &gfx.base)
+                                        .native_ptr(),
+                                ),
+                            ])),
+                    );
+                }
                 _ => {
                     tracing::error!(name = n, "incompatible material property slot with shader");
                 }
+            }
+        }
+    }
+
+    pub(crate) fn set_sprite2d_internal(
+        &mut self,
+        name: String,
+        r: TypedAssetResourceHandle<RuntimeSprite>,
+        gfx: &mut GfxDevice,
+        runtime_asset_manager: &RuntimeAssetManager,
+    ) {
+        self.property_overrides.insert(
+            name.clone(),
+            MaterialPropertySlot::Sprite2D(r.into_untyped()),
+        );
+
+        // texture, uvstの2つを指定する
+        let source_shader = runtime_asset_manager
+            .get_typed(&self.source_shader)
+            .expect("invalid shader ref");
+        let sprite_ref = runtime_asset_manager
+            .get_typed(&r)
+            .expect("invalid sprite ref");
+        let uvst = sprite_ref.uvst(
+            runtime_asset_manager
+                .get_typed(&sprite_ref.dep_atlas)
+                .expect("invalid sprite atlas ref"),
+        );
+
+        let shader_prop_name = Self::convert_property_name_mat_to_shader(&name);
+        let texture_prop_name = format!("{shader_prop_name}.texture");
+        let uvst_prop_name = format!("{shader_prop_name}.uvst");
+
+        match source_shader
+            .asset
+            .material_properties
+            .iter()
+            .find(|x| x.name == texture_prop_name)
+        {
+            None => {
+                tracing::warn!(shader_prop_name = ?texture_prop_name, "shader property not found");
+            }
+            Some(&AssetMaterialPropertyVk {
+                r#type: AssetInputVariableType::Texture2D,
+                ref descriptor,
+                ..
+            }) => {
+                self.dirty_tex2d_property_write_batch_offset.insert(
+                    name.clone(),
+                    (
+                        gfx.descriptor_update_batcher.queue_write(),
+                        descriptor.set - source_shader.material_vk_descriptor_set_first_index,
+                        descriptor.binding,
+                    ),
+                );
+            }
+            _ => {
+                tracing::error!(
+                    name,
+                    subprop = "texture",
+                    "incompatible material property slot with shader"
+                );
+            }
+        }
+        match source_shader
+            .asset
+            .material_properties
+            .iter()
+            .find(|x| x.name == uvst_prop_name)
+        {
+            None => {
+                tracing::warn!(shader_prop_name = ?uvst_prop_name, "shader property not found");
+            }
+            Some(&AssetMaterialPropertyVk {
+                r#type: AssetInputVariableType::Float4,
+                ref descriptor,
+                offset,
+                ..
+            }) => {
+                let size = size_of_val(&uvst);
+                self.dirty_uniform_property_staging_offset.insert(
+                    name.clone(),
+                    (
+                        gfx.staging_scratch_buffer.push_data(uvst),
+                        source_shader.material_uniform_buffer_range_by_descriptor[descriptor].start
+                            + offset as br::DeviceSize,
+                        size,
+                    ),
+                );
+            }
+            _ => {
+                tracing::error!(
+                    name,
+                    subprop = "uvst",
+                    "incompatible material property slot with shader"
+                );
             }
         }
     }
@@ -395,6 +692,7 @@ pub struct VulkanGfxRenderPassAttachmentDescription {
 pub struct VulkanGfxRenderPassSubpassDescription {
     pub input_attachments: Vec<br::AttachmentReference>,
     pub color_attachments: Vec<br::AttachmentReference>,
+    pub depth_stencil_attachment: Option<br::AttachmentReference>,
     pub preserve_attachment_indices: Vec<u32>,
 }
 
@@ -883,7 +1181,16 @@ impl VulkanGfxGraphicsPipelineStore {
                             &material.vk_pipeline_rasterization_state(),
                             &pipeline_color_blend_state,
                         )
-                        .set_multisample_state(&br::PipelineMultisampleStateCreateInfo::new())],
+                        .set_multisample_state(
+                            // TODO: alpha coverage setting from material/shader config
+                            &br::PipelineMultisampleStateCreateInfo::new()
+                                .enable_alpha_to_coverage(),
+                        )
+                        .set_depth_stencil_state(
+                            // TODO: per material/shader config
+                            &br::PipelineDepthStencilStateCreateInfo::new()
+                                .config_depth(Some(br::CompareOp::LessOrEqual), true),
+                        )],
                         None::<&br::PipelineCacheObject<peridot::DeviceObject>>,
                     )
                     .expect("Create GraphicsPipeline");
@@ -955,7 +1262,7 @@ pub struct MaterialDescriptorStorage {
 }
 impl MaterialDescriptorStorage {
     pub unsafe fn drop(&mut self, gfx: &VulkanGfx) {
-        for (_, v) in self.pool_by_bindings.drain() {
+        for (_, mut v) in self.pool_by_bindings.drain() {
             unsafe {
                 v.drop(gfx);
             }
@@ -981,19 +1288,18 @@ impl MaterialDescriptorStorage {
 
 pub struct MaterialDescriptorPool {
     pub set_layout: br::vk::VkDescriptorSetLayout,
-    pub pool: br::vk::VkDescriptorPool,
-    pub used: u32,
+    sizes: DescriptorPoolSizes,
+    pub pages: Vec<MaterialDescriptorPoolPage>,
 }
 impl MaterialDescriptorPool {
-    const MAX_SETS_PER_PAGE: u32 = 16;
+    unsafe fn drop(&mut self, gfx: &VulkanGfx) {
+        for p in self.pages.drain(..) {
+            unsafe {
+                p.drop(gfx);
+            }
+        }
 
-    pub unsafe fn drop(self, gfx: &peridot::VulkanGfx) {
         unsafe {
-            br::vkfn_wrapper::destroy_descriptor_pool(
-                gfx.as_transparent_ref(),
-                br::VkHandleRefMut::dangling(self.pool),
-                None,
-            );
             br::vkfn_wrapper::destroy_descriptor_set_layout(
                 gfx.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(self.set_layout),
@@ -1002,10 +1308,7 @@ impl MaterialDescriptorPool {
         }
     }
 
-    pub fn new(
-        gfx: &peridot::VulkanGfx,
-        bindings: &[RuntimeShaderMaterialVkDescriptorSlot],
-    ) -> Self {
+    pub fn new(gfx: &VulkanGfx, bindings: &[RuntimeShaderMaterialVkDescriptorSlot]) -> Self {
         let mut layout_bindings = Vec::with_capacity(bindings.len());
         let mut combined_image_sampler_size = 0;
         let mut uniform_buffer_size = 0;
@@ -1030,28 +1333,83 @@ impl MaterialDescriptorPool {
             &br::DescriptorSetLayoutCreateInfo::new(&layout_bindings),
         )
         .expect("set_layout.create");
+        let sizes = DescriptorPoolSizes {
+            combined_image_sampler_size,
+            uniform_buffer_size,
+        };
+
+        Self {
+            pages: vec![MaterialDescriptorPoolPage::new(gfx, &sizes)],
+            sizes,
+            set_layout: set_layout.unmanage().0,
+        }
+    }
+
+    pub fn alloc(&mut self, gfx: &VulkanGfx) -> br::DescriptorSet {
+        for p in self.pages.iter_mut() {
+            if let Some(ds) = p.try_alloc(gfx, self.set_layout) {
+                return ds;
+            }
+        }
+
+        self.pages
+            .push(MaterialDescriptorPoolPage::new(gfx, &self.sizes));
+        self.pages
+            .last_mut()
+            .expect("empty")
+            .try_alloc(gfx, self.set_layout)
+            .expect("filled newly-created pool")
+    }
+}
+
+struct DescriptorPoolSizes {
+    combined_image_sampler_size: u32,
+    uniform_buffer_size: u32,
+}
+
+pub struct MaterialDescriptorPoolPage {
+    pub pool: br::vk::VkDescriptorPool,
+    pub used: u32,
+}
+impl MaterialDescriptorPoolPage {
+    const MAX_SETS_PER_PAGE: u32 = 16;
+
+    unsafe fn drop(self, gfx: &peridot::VulkanGfx) {
+        unsafe {
+            br::vkfn_wrapper::destroy_descriptor_pool(
+                gfx.as_transparent_ref(),
+                br::VkHandleRefMut::dangling(self.pool),
+                None,
+            );
+        }
+    }
+
+    fn new(gfx: &peridot::VulkanGfx, sizes: &DescriptorPoolSizes) -> Self {
         let pool = br::DescriptorPoolObject::new(
             gfx.clone(),
             &br::DescriptorPoolCreateInfo::new(
                 Self::MAX_SETS_PER_PAGE,
                 &[
                     br::DescriptorType::CombinedImageSampler
-                        .make_size(combined_image_sampler_size * Self::MAX_SETS_PER_PAGE),
+                        .make_size(sizes.combined_image_sampler_size * Self::MAX_SETS_PER_PAGE),
                     br::DescriptorType::UniformBuffer
-                        .make_size(uniform_buffer_size * Self::MAX_SETS_PER_PAGE),
+                        .make_size(sizes.uniform_buffer_size * Self::MAX_SETS_PER_PAGE),
                 ],
             ),
         )
         .expect("pool.create");
 
         Self {
-            set_layout: set_layout.unmanage().0,
             pool: pool.unmanage().0,
             used: 0,
         }
     }
 
-    pub fn try_alloc(&mut self, gfx: &peridot::VulkanGfx) -> Option<br::DescriptorSet> {
+    fn try_alloc(
+        &mut self,
+        gfx: &peridot::VulkanGfx,
+        set_layout: br::vk::VkDescriptorSetLayout,
+    ) -> Option<br::DescriptorSet> {
         if self.used >= Self::MAX_SETS_PER_PAGE {
             return None;
         }
@@ -1065,12 +1423,13 @@ impl MaterialDescriptorPool {
                     pNext: core::ptr::null(),
                     descriptorPool: self.pool,
                     descriptorSetCount: 1,
-                    pSetLayouts: &self.set_layout,
+                    pSetLayouts: &set_layout,
                 },
                 &mut set,
             )
             .expect("descriptor_set.alloc");
         }
+        self.used += 1;
 
         Some(unsafe { set[0].assume_init() })
     }

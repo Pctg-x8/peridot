@@ -380,7 +380,7 @@ impl MemoryRequirements {
         }
     }
 
-    pub unsafe fn query_for_image(e: &peridot::Graphics, image: br::vk::VkImage) -> Self {
+    pub unsafe fn query_for_image(e: &peridot::VulkanGfx, image: br::vk::VkImage) -> Self {
         if e.is_extension_available(&peridot::VulkanExtension::GET_MEMORY_REQUIREMENTS2_KHR) {
             // use extended
 
@@ -391,7 +391,7 @@ impl MemoryRequirements {
                     .write(sink_dedicated_alloc.as_mut_ptr().cast());
             }
 
-            e.device().get_image_memory_requirements2_khr(
+            e.get_image_memory_requirements2_khr(
                 &br::ImageMemoryRequirementsInfo2::new(br::VkHandleRef::from_raw_ref(&image)),
                 &mut req,
             );
@@ -420,7 +420,7 @@ impl MemoryRequirements {
         // use old
         let req = unsafe {
             br::vkfn_wrapper::get_image_memory_requirements(
-                e.device().as_transparent_ref(),
+                e.as_transparent_ref(),
                 br::VkHandleRef::dangling(image),
             )
         };
@@ -1241,13 +1241,12 @@ impl MemoryManager {
 
     pub fn allocate_device_local_image(
         &mut self,
-        e: &peridot::Graphics,
+        e: &peridot::VulkanGfx,
         desc: br::ImageCreateInfo,
     ) -> br::Result<Image> {
         let o = TmpImage {
-            handle: br::vkfn_wrapper::create_image(e.device().as_transparent_ref(), &desc, None)?,
-
-            device: e.device().as_transparent_ref(),
+            handle: br::vkfn_wrapper::create_image(e.as_transparent_ref(), &desc, None)?,
+            device: e.as_transparent_ref(),
             format: desc.as_ref().format,
             size: desc.as_ref().extent,
             image_type: match desc.as_ref().imageType {
@@ -1263,7 +1262,7 @@ impl MemoryManager {
             .expect("no memory type")
             .index;
 
-        let (memory, offset) = self.allocate_internal(e.device(), &req, memory_index, || {
+        let (memory, offset) = self.allocate_internal(e, &req, memory_index, || {
             if e.is_extension_available(&peridot::VulkanExtension::DEDICATED_ALLOCATION_KHR) {
                 tracing::info!("using dedicated allocation");
 
@@ -1277,7 +1276,7 @@ impl MemoryManager {
         let aligned_offset = align2_u64(offset, req.alignment);
         unsafe {
             br::vkfn_wrapper::bind_image_memory(
-                e.device().as_transparent_ref(),
+                e.as_transparent_ref(),
                 br::VkHandleRefMut::dangling(o.handle),
                 br::VkHandleRef::dangling(memory.vk_handle()),
                 aligned_offset as _,
@@ -1287,7 +1286,7 @@ impl MemoryManager {
         let (handle, format, size, image_type) = o.release();
         Ok(Image {
             handle,
-            device: e.device().clone(),
+            device: e.clone(),
             memory_block: memory,
             offset: aligned_offset,
             byte_length: req.size as _,
@@ -1319,7 +1318,7 @@ impl MemoryManager {
                     _ => unreachable!(),
                 },
             };
-            let req = unsafe { MemoryRequirements::query_for_image(e, object.handle) };
+            let req = unsafe { MemoryRequirements::query_for_image(e.device(), object.handle) };
 
             requirements.push(req);
             objects.push(object);
