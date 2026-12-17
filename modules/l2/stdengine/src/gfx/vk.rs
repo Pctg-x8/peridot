@@ -82,7 +82,7 @@ impl GfxDevice {
                     .write(br::DescriptorContents::UniformBufferDynamic(vec![
                         br::DescriptorBufferInfo::new(
                             br::VkHandleRef::from_raw_ref(&object_uniform_buffer.pages[0].buffer),
-                            0..ObjectUniformBufferPage::BYTE_LENGTH_PER_PAGE as _,
+                            0..size_of::<ObjectParameters>() as _,
                         ),
                     ])),
                 camera_params0
@@ -90,7 +90,7 @@ impl GfxDevice {
                     .write(br::DescriptorContents::UniformBufferDynamic(vec![
                         br::DescriptorBufferInfo::new(
                             &camera_param_buffer.pages[0].buffer,
-                            0..GraphicDeviceCameraParameterBufferPage::BYTE_LENGTH as _,
+                            0..size_of::<CameraParameters>() as _,
                         ),
                     ])),
             ],
