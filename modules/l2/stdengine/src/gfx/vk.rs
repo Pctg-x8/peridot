@@ -781,7 +781,11 @@ impl VulkanGfxRenderPassStore {
                                     colorAttachmentCount: x.color_attachments.len() as _,
                                     pColorAttachments: x.color_attachments.as_ptr().cast(),
                                     pResolveAttachments: core::ptr::null(),
-                                    pDepthStencilAttachment: core::ptr::null(),
+                                    pDepthStencilAttachment: x
+                                        .depth_stencil_attachment
+                                        .as_ref()
+                                        .map_or(core::ptr::null(), core::ptr::from_ref)
+                                        .cast(),
                                     preserveAttachmentCount: x.preserve_attachment_indices.len()
                                         as _,
                                     pPreserveAttachments: x.preserve_attachment_indices.as_ptr(),
@@ -1241,7 +1245,16 @@ impl VulkanGfxGraphicsPipelineStore {
                             &material.vk_pipeline_rasterization_state(),
                             &pipeline_color_blend_state,
                         )
-                        .set_multisample_state(&br::PipelineMultisampleStateCreateInfo::new())],
+                        .set_multisample_state(
+                            // TODO: alpha coverage setting from material/shader config
+                            &br::PipelineMultisampleStateCreateInfo::new()
+                                .enable_alpha_to_coverage(),
+                        )
+                        .set_depth_stencil_state(
+                            // TODO: per material/shader config
+                            &br::PipelineDepthStencilStateCreateInfo::new()
+                                .config_depth(Some(br::CompareOp::LessOrEqual), true),
+                        )],
                         None::<&br::PipelineCacheObject<peridot::DeviceObject>>,
                     )
                     .expect("Create GraphicsPipeline");
