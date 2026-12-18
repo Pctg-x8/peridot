@@ -96,7 +96,7 @@ pub async fn game_main(e: &mut peridot::Engine<'_, impl peridot::NativeLinker>) 
         })
         .collect::<Vec<_>>();
 
-    peridot_stdengine::run(&mut std_engine, e, |std_engine, fd| {
+    peridot_stdengine::run(&mut std_engine, e, |std_engine, _e, fd| {
         for o in objects.iter() {
             let tf = o.modify_transform(std_engine);
             tf.rotation *= peridot::math::Quaternion::new(

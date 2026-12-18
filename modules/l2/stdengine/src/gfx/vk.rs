@@ -5,6 +5,7 @@ use bedrock::{
 };
 use peridot::{VulkanGfx, align2};
 use peridot_material::MaterialPropertySlot;
+use peridot_math::Vector2;
 use peridot_memory_manager::MemoryManager;
 use peridot_runtime_asset_manager::{
     AssetResourceHandle, RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeShader,
@@ -12,7 +13,7 @@ use peridot_runtime_asset_manager::{
     RuntimeTextureSamplerKey, TypedAssetResourceHandle,
 };
 use peridot_shader::{
-    asset::{AssetInputVariableType, AssetMaterialPropertyVk},
+    asset::{AssetDescriptorPointer, AssetInputVariableType, AssetMaterialPropertyVk},
     engine_params::{CameraParameters, ObjectParameters},
 };
 
@@ -581,6 +582,144 @@ impl MaterialPropertyBlock {
         }
     }
 
+    fn schedule_uniform_prop_update<T>(
+        &mut self,
+        name: String,
+        v: T,
+        gfx: &mut GfxDevice,
+        shader: &RuntimeShader,
+        descriptor: &AssetDescriptorPointer,
+        offset: br::DeviceSize,
+    ) {
+        match self.dirty_uniform_property_staging_offset.entry(name) {
+            hash_map::Entry::Vacant(e) => {
+                // new update
+                let size = size_of_val(&v);
+                let src_offset = gfx.staging_scratch_buffer.push_data(v);
+                let dst_offset =
+                    shader.material_uniform_buffer_range_by_descriptor[descriptor].start + offset;
+
+                e.insert((src_offset, dst_offset, size));
+            }
+            hash_map::Entry::Occupied(e) => {
+                // overwrite existing
+                let src_offset = e.get().0;
+
+                unsafe {
+                    gfx.staging_scratch_buffer.write_data(src_offset, v);
+                }
+            }
+        }
+    }
+
+    fn schedule_descriptor_prop_update(
+        &mut self,
+        name: String,
+        gfx: &mut GfxDevice,
+        shader: &RuntimeShader,
+        descriptor: &AssetDescriptorPointer,
+    ) {
+        self.dirty_tex2d_property_write_batch_offset
+            .entry(name)
+            .or_insert_with(|| {
+                (
+                    gfx.descriptor_update_batcher.queue_write(),
+                    descriptor.set - shader.material_vk_descriptor_set_first_index,
+                    descriptor.binding,
+                )
+            });
+    }
+
+    pub(crate) fn set_float_internal(
+        &mut self,
+        name: String,
+        v: f32,
+        gfx: &mut GfxDevice,
+        runtime_asset_manager: &RuntimeAssetManager,
+    ) {
+        self.property_overrides
+            .insert(name.clone(), MaterialPropertySlot::Float(v));
+
+        let source_shader = runtime_asset_manager
+            .get_typed(&self.source_shader)
+            .expect("invalid shader ref");
+        let shader_prop_name = Self::convert_property_name_mat_to_shader(&name);
+
+        match source_shader
+            .asset
+            .material_properties
+            .iter()
+            .find(|x| x.name == shader_prop_name)
+        {
+            None => {
+                tracing::warn!(shader_prop_name, "shader property not found");
+            }
+            Some(&AssetMaterialPropertyVk {
+                r#type: AssetInputVariableType::Float,
+                ref descriptor,
+                offset,
+                ..
+            }) => {
+                self.schedule_uniform_prop_update(
+                    name.clone(),
+                    v,
+                    gfx,
+                    source_shader,
+                    descriptor,
+                    offset as _,
+                );
+            }
+            _ => {
+                tracing::error!(name, "incompatible material property slot with shader");
+            }
+        }
+    }
+
+    pub(crate) fn set_float2_internal(
+        &mut self,
+        name: String,
+        v: Vector2<f32>,
+        gfx: &mut GfxDevice,
+        runtime_asset_manager: &RuntimeAssetManager,
+    ) {
+        self.property_overrides
+            .insert(name.clone(), MaterialPropertySlot::Float2(v));
+
+        let source_shader = runtime_asset_manager
+            .get_typed(&self.source_shader)
+            .expect("invalid shader ref");
+        let shader_prop_name = Self::convert_property_name_mat_to_shader(&name);
+
+        match source_shader
+            .asset
+            .material_properties
+            .iter()
+            .find(|x| x.name == shader_prop_name)
+        {
+            None => {
+                tracing::warn!(shader_prop_name, "shader property not found");
+            }
+            Some(&AssetMaterialPropertyVk {
+                r#type: AssetInputVariableType::Float2,
+                ref descriptor,
+                offset,
+                ..
+            }) => {
+                self.schedule_uniform_prop_update(
+                    name.clone(),
+                    v,
+                    gfx,
+                    source_shader,
+                    descriptor,
+                    offset as _,
+                );
+            }
+            _ => {
+                tracing::error!(name, "incompatible material property slot with shader");
+            }
+        }
+    }
+
     pub(crate) fn set_sprite2d_internal(
         &mut self,
         name: String,
@@ -624,14 +763,7 @@ impl MaterialPropertyBlock {
                 ref descriptor,
                 ..
             }) => {
-                self.dirty_tex2d_property_write_batch_offset.insert(
-                    name.clone(),
-                    (
-                        gfx.descriptor_update_batcher.queue_write(),
-                        descriptor.set - source_shader.material_vk_descriptor_set_first_index,
-                        descriptor.binding,
-                    ),
-                );
+                self.schedule_descriptor_prop_update(name.clone(), gfx, source_shader, descriptor);
             }
             _ => {
                 tracing::error!(
@@ -656,15 +788,13 @@ impl MaterialPropertyBlock {
                 offset,
                 ..
             }) => {
-                let size = size_of_val(&uvst);
-                self.dirty_uniform_property_staging_offset.insert(
+                self.schedule_uniform_prop_update(
                     name.clone(),
-                    (
-                        gfx.staging_scratch_buffer.push_data(uvst),
-                        source_shader.material_uniform_buffer_range_by_descriptor[descriptor].start
-                            + offset as br::DeviceSize,
-                        size,
-                    ),
+                    uvst,
+                    gfx,
+                    source_shader,
+                    descriptor,
+                    offset as _,
                 );
             }
             _ => {
@@ -1641,6 +1771,7 @@ pub struct StagingScratchBufferPage {
 }
 impl StagingScratchBufferPage {
     const BYTE_LENGTH_PER_PAGE: usize = 4 * 1024 * 1024;
+    const PAGE_INDEX_SHIFT_BITS: u32 = Self::BYTE_LENGTH_PER_PAGE.trailing_zeros();
 
     unsafe fn drop(self, gfx: &VulkanGfx) {
         unsafe {
@@ -1769,7 +1900,7 @@ impl StagingScratchBuffer {
     }
 
     pub fn push_data<T>(&mut self, value: T) -> usize {
-        for p in self.pages.iter_mut() {
+        for (n, p) in self.pages.iter_mut().enumerate() {
             let Some(placed) = p.try_reserve(size_of_val(&value), align_of_val(&value)) else {
                 continue;
             };
@@ -1777,10 +1908,23 @@ impl StagingScratchBuffer {
             unsafe {
                 p.mapped_ptr.byte_add(placed).cast::<T>().write(value);
             }
-            return placed;
+            return placed | (n << StagingScratchBufferPage::PAGE_INDEX_SHIFT_BITS);
         }
 
         todo!("expand scratch buffer")
+    }
+
+    pub unsafe fn write_data<T>(&mut self, offset: usize, value: T) {
+        let offset_in_page = offset & (StagingScratchBufferPage::BYTE_LENGTH_PER_PAGE - 1);
+        let page_index = offset >> StagingScratchBufferPage::PAGE_INDEX_SHIFT_BITS;
+
+        unsafe {
+            self.pages[page_index]
+                .mapped_ptr
+                .byte_add(offset_in_page)
+                .cast::<T>()
+                .write(value);
+        }
     }
 }
 

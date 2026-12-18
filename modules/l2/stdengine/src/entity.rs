@@ -70,6 +70,26 @@ impl ModifyEntityRenderData<'_> {
             self.runtime_asset_manager,
         );
     }
+
+    #[inline(always)]
+    pub fn material_set_float(&mut self, name: String, value: f32) {
+        self.data.material_property_block.set_float_internal(
+            name,
+            value,
+            self.gfx,
+            self.runtime_asset_manager,
+        );
+    }
+
+    #[inline(always)]
+    pub fn material_set_float2(&mut self, name: String, value: Vector2<f32>) {
+        self.data.material_property_block.set_float2_internal(
+            name,
+            value,
+            self.gfx,
+            self.runtime_asset_manager,
+        );
+    }
 }
 
 pub struct EntityData {

@@ -49,5 +49,5 @@ pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e
         &mut std_engine,
     );
 
-    peridot_stdengine::run(&mut std_engine, e, |_std_engine, _fd| {}).await;
+    peridot_stdengine::run(&mut std_engine, e, |_std_engine, _e, _fd| {}).await;
 }

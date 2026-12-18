@@ -57,7 +57,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
 
     bgm.write().play();
 
-    peridot_stdengine::run(&mut std_engine, e, |std_engine, fd| {
+    peridot_stdengine::run(&mut std_engine, e, |std_engine, _e, fd| {
         let dtsec = fd.delta_time.as_secs_f32();
         plane_object.modify_transform(std_engine).rotation *=
             Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());

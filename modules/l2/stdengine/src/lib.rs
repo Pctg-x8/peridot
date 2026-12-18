@@ -19,10 +19,10 @@ pub use peridot_material::MaterialAsset;
 pub use peridot_mesh::AssetCore as MeshAsset;
 pub use peridot_shader::asset::AssetCore as ShaderAsset;
 
-pub async fn run<'q>(
+pub async fn run<'q, NL: NativeLinker>(
     std_engine: &mut Engine,
-    e: &mut BaseEngine<'q, impl NativeLinker>,
-    mut update_fn: impl FnMut(&mut Engine, &FrameData),
+    e: &mut BaseEngine<'q, NL>,
+    mut update_fn: impl FnMut(&mut Engine, &mut BaseEngine<'q, NL>, &FrameData),
 ) {
     let mut update_cb =
         CommandBundle::new(e.graphics(), CBSubmissionType::Graphics, 1).expect("update_cb.alloc");
@@ -46,7 +46,7 @@ pub async fn run<'q>(
                     }
                 };
 
-                update_fn(std_engine, &fd);
+                update_fn(std_engine, e, &fd);
 
                 let should_update = sync_graphic_device_data(std_engine, &mut update_cb);
                 if std_engine.needs_populate_render_command(fd.backbuffer_index) {
