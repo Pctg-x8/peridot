@@ -7,6 +7,7 @@ edition = "2024"
 bedrock = { workspace = true }
 peridot = { path = "../../../base" }
 peridot-math = { path = "../../math" }
+peridot-mesh = { path = "../../mesh" }
 peridot-shader = { path = "../../shader" }
 peridot-material = { path = "../../material" }
 peridot-memory-manager = { path = "../../memory-manager" }

@@ -14,6 +14,11 @@ mod gfx;
 
 pub use crate::{entity::*, gfx::vk::MaterialPropertyBlock};
 
+// dependent re-exports
+pub use peridot_material::MaterialAsset;
+pub use peridot_mesh::AssetCore as MeshAsset;
+pub use peridot_shader::asset::AssetCore as ShaderAsset;
+
 pub async fn run<'q>(
     std_engine: &mut Engine,
     e: &mut BaseEngine<'q, impl NativeLinker>,
