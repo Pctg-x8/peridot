@@ -886,7 +886,7 @@ impl StencilBuffer {
     ) -> Self {
         let image = memory_manager
             .allocate_device_local_image(
-                g,
+                g.device(),
                 br::ImageCreateInfo::new(size, format)
                     .with_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
             )
@@ -921,7 +921,7 @@ impl StencilBuffer {
     ) {
         self.image = memory_manager
             .allocate_device_local_image(
-                g,
+                g.device(),
                 br::ImageCreateInfo::new(size, format)
                     .with_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
             )
@@ -987,7 +987,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             )
         });
 
-    let mut memory_manager = MemoryManager::new(e.graphics());
+    let mut memory_manager = MemoryManager::new(e.graphics().device());
 
     let mut bp = peridot::BufferPrealloc::new(e.graphics());
     let flip_fill_rect = bp.add(peridot::BufferContent::vertex::<
@@ -1009,14 +1009,14 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let buffer = SharedRef::new(
         memory_manager
             .allocate_device_local_buffer(
-                e.graphics(),
+                e.graphics().device(),
                 bp.build_desc().with_usage(br::BufferUsage::TRANSFER_DEST),
             )
             .expect("Failed to allocate buffer"),
     );
     let mut buffer_init: RangedBuffer<_> = memory_manager
         .allocate_upload_buffer(
-            e.graphics(),
+            e.graphics().device(),
             bp.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
         )
         .expect("Failed to allocate init buffer")
@@ -1295,14 +1295,14 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 let buffer = SharedRef::new(
                     memory_manager
                         .allocate_device_local_buffer(
-                            e.graphics(),
+                            e.graphics().device(),
                             bp.build_desc().with_usage(br::BufferUsage::TRANSFER_DEST),
                         )
                         .expect("Failed to allocate buffer"),
                 );
                 let mut buffer_init: RangedBuffer<_> = memory_manager
                     .allocate_upload_buffer(
-                        e.graphics(),
+                        e.graphics().device(),
                         bp.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
                     )
                     .expect("Failed to allocate init buffer")

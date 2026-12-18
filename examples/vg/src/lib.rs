@@ -145,10 +145,10 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let vg_offs = ctx.prealloc(&mut bp);
     let vg_offs2 = ctx.prealloc(&mut bp);
 
-    let mut memory_manager = MemoryManager::new(e.graphics());
+    let mut memory_manager = MemoryManager::new(e.graphics().device());
     let buffer = memory_manager
         .allocate_device_local_buffer(
-            e.graphics(),
+            e.graphics().device(),
             bp.build_desc().with_usage(br::BufferUsage::TRANSFER_DEST),
         )
         .expect("Buffer Allocation");
@@ -156,7 +156,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let buffer = RangedBuffer::from_offset_length(SharedRef::new(buffer), 0, buf_length);
     let mut stg_buffer: RangedBuffer<_> = memory_manager
         .allocate_upload_buffer(
-            e.graphics(),
+            e.graphics().device(),
             bp.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
         )
         .expect("StgBuffer Allocation")
@@ -166,7 +166,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let msaa_count = br::vk::VK_SAMPLE_COUNT_4_BIT;
     let msaa_texture = memory_manager
         .allocate_device_local_image(
-            e.graphics(),
+            e.graphics().device(),
             br::ImageCreateInfo::new(rt_size.clone(), e.back_buffer_format())
                 .with_usage(
                     br::ImageUsageFlags::COLOR_ATTACHMENT
@@ -597,7 +597,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 let msaa_count = br::vk::VK_SAMPLE_COUNT_4_BIT;
                 let msaa_texture_res = memory_manager
                     .allocate_device_local_image(
-                        e.graphics(),
+                        e.graphics().device(),
                         br::ImageCreateInfo::new(rt_size.clone(), e.back_buffer_format())
                             .with_usage(
                                 br::ImageUsageFlags::COLOR_ATTACHMENT
