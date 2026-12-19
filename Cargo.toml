@@ -48,6 +48,7 @@ cfg-if = "1.0"
 thiserror = "2.0"
 rand = "0.10"
 rand_pcg = "0.10"
+bitflags = "2"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

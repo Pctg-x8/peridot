@@ -93,6 +93,7 @@ pub(crate) struct VulkanGfxInner {
     vk_version: br::Version,
     enabled_extension_names: HashSet<CString>,
     cached_adapter_properties: CachedAdapterProperties,
+    pub supported_depth_stencil_attachment_formats: Box<[(br::Format, FormatComponents)]>,
     #[cfg(feature = "debug")]
     debug_instance: Option<(
         br::vk::VkDebugUtilsMessengerEXT,
@@ -389,6 +390,43 @@ impl VulkanGfx {
             std::process::abort();
         };
 
+        let mut supported_depth_stencil_attachment_formats = Vec::new();
+        for (f, c) in [
+            (br::vk::VK_FORMAT_D16_UNORM, FormatComponents::DEPTH),
+            (
+                br::vk::VK_FORMAT_D16_UNORM_S8_UINT,
+                FormatComponents::DEPTH_STENCIL,
+            ),
+            (
+                br::vk::VK_FORMAT_D24_UNORM_S8_UINT,
+                FormatComponents::DEPTH_STENCIL,
+            ),
+            (br::vk::VK_FORMAT_D32_SFLOAT, FormatComponents::DEPTH),
+            (
+                br::vk::VK_FORMAT_D32_SFLOAT_S8_UINT,
+                FormatComponents::DEPTH_STENCIL,
+            ),
+            (
+                br::vk::VK_FORMAT_X8_D24_UNORM_PACK32,
+                FormatComponents::DEPTH,
+            ),
+            (br::vk::VK_FORMAT_S8_UINT, FormatComponents::STENCIL),
+        ] {
+            let props = adapter.format_properties(f);
+
+            if (props.optimalTilingFeatures
+                & br::vk::VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+                != 0
+            {
+                supported_depth_stencil_attachment_formats.push((f, c));
+            }
+        }
+
+        tracing::debug!(
+            ?supported_depth_stencil_attachment_formats,
+            "supported formats enumerated"
+        );
+
         tracing::debug!(?device_extensions, "VkDevice setup");
 
         enum Features<'r> {
@@ -470,6 +508,8 @@ impl VulkanGfx {
             vk_version,
             cached_adapter_properties: CachedAdapterProperties::new(),
             graphics_queue_family_index: gqf_index,
+            supported_depth_stencil_attachment_formats: supported_depth_stencil_attachment_formats
+                .into_boxed_slice(),
             memory_type_manager,
             adapter: adapter.unmanage().0,
             device: device.unmanage().0,
@@ -1350,5 +1390,15 @@ impl MemoryTypeManager {
         for mt in &self.host_memory_types {
             tracing::info!(target: "peridot::diag", ?mt, "Host Visible Memory Type");
         }
+    }
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy)]
+    pub struct FormatComponents : u8 {
+        const DEPTH = 0x01;
+        const STENCIL = 0x02;
+
+        const DEPTH_STENCIL = Self::DEPTH.bits() | Self::STENCIL.bits();
     }
 }
