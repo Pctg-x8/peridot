@@ -487,6 +487,20 @@ where
     Sets: AsRef<[br::DescriptorSet]>,
     DynamicOffsets: AsRef<[u32]>,
 {
+    pub const fn with_offset(
+        layout: PipelineLayout,
+        first: u32,
+        sets: Sets,
+        offsets: DynamicOffsets,
+    ) -> Self {
+        Self {
+            layout,
+            from: first,
+            sets,
+            dynamic_offsets: offsets,
+        }
+    }
+
     pub fn from(self, layout: PipelineLayout, first: u32) -> Self {
         Self {
             layout,

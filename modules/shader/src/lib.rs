@@ -286,7 +286,9 @@ pub fn build(source_path: impl AsRef<Path>, env: &Environment) -> Result<AssetVk
                             match ResourceTypeClass::determine(v.r#type.r#type().expect("no type?"))
                             {
                                 Some(ResourceTypeClass::SamplerCombinedTexture2D) => {
-                                    AssetInputVariableLayoutVk::CombinedImageSampler
+                                    AssetInputVariableLayoutVk::CombinedImageSampler {
+                                        is_material_property: true,
+                                    }
                                 }
                                 None => {
                                     tracing::error!("unhandled resource type");
@@ -305,6 +307,7 @@ pub fn build(source_path: impl AsRef<Path>, env: &Environment) -> Result<AssetVk
                                 as _,
                             size: v.r#type.size(slang::reflection::ParameterCategory::Uniform) as _,
                         }],
+                        is_material_property: true,
                     }
                 }
                 cat => unreachable!("unsupported parameter category? {cat:?}"),
@@ -316,9 +319,15 @@ pub fn build(source_path: impl AsRef<Path>, env: &Environment) -> Result<AssetVk
                 }
                 hash_map::Entry::Occupied(e) => match (slot, e.into_mut()) {
                     (
-                        AssetInputVariableLayoutVk::UniformBuffer { fields },
-                        AssetInputVariableLayoutVk::UniformBuffer { fields: e_fields },
-                    ) => {
+                        AssetInputVariableLayoutVk::UniformBuffer {
+                            fields,
+                            is_material_property,
+                        },
+                        AssetInputVariableLayoutVk::UniformBuffer {
+                            fields: e_fields,
+                            is_material_property: e_is_material_property,
+                        },
+                    ) if is_material_property == *e_is_material_property => {
                         // can be merged
                         e_fields.extend(fields);
                     }
@@ -377,6 +386,19 @@ pub fn build(source_path: impl AsRef<Path>, env: &Environment) -> Result<AssetVk
     }
     if failed {
         return Err(BuildError::GenericFailure);
+    }
+
+    let mut render_order: Option<i32> = None;
+    if let Some(ref fsh_interface) = fsh_interface {
+        for a in fsh_interface.additional_attributes.iter() {
+            if let &FragmentShaderAdditionalAttribute::RenderOrder(o) = a {
+                if render_order.is_some() {
+                    tracing::warn!("overriding render order...");
+                }
+
+                render_order = Some(o);
+            }
+        }
     }
 
     let object_parameters_placement = collected
@@ -442,6 +464,7 @@ pub fn build(source_path: impl AsRef<Path>, env: &Environment) -> Result<AssetVk
         blending: fsh_interface.map_or_default(|x| {
             FragmentShaderBlendingConfiguration::collect(x.additional_attributes.iter())
         }),
+        render_order: render_order.unwrap_or(crate::slang_bridge::DEFAULT_RENDER_ORDER),
     })
 }
 

@@ -1,12 +1,13 @@
 use std::{collections::HashMap, ffi::CString, num::NonZeroUsize};
 
-use bedrock::{self as br, ImageChild, ShaderModule, TypedVulkanStructure};
+use bedrock::{self as br, ImageChild, ShaderModule};
 use ktx::Texture;
 use peridot::FromAssetBlob;
 use peridot_image::StdTexture2DAsset;
 use peridot_material::{
     CullingMode, MaterialAsset, MaterialPropertyBlock, MaterialPropertySlot, PrimitiveOrder,
 };
+use peridot_sprite_atlas::SpriteAsset;
 
 pub struct RuntimeAssetManager {
     loaded_assets: HashMap<peridot::AssetID, AssetResourceHandle>,
@@ -59,6 +60,19 @@ impl RuntimeAssetManager {
         )))
     }
 
+    pub fn create<Source: RuntimeResourceSource>(
+        &mut self,
+        source: Source,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> TypedAssetResourceHandle<Source::Resource> {
+        let res = source.build_resource(engine, mm);
+        self.asset_resources.push(res.into_packed());
+        let handle = AssetResourceHandle::from_array_index(self.asset_resources.len() - 1);
+
+        TypedAssetResourceHandle(handle, core::marker::PhantomData)
+    }
+
     #[inline(always)]
     pub fn get(&self, handle: &AssetResourceHandle) -> Option<&AssetResource> {
         self.asset_resources.get(handle.to_array_index())
@@ -91,7 +105,7 @@ pub enum GetResourceError {
 }
 
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssetResourceHandle(NonZeroUsize);
 impl AssetResourceHandle {
     const fn to_array_index(self) -> usize {
@@ -104,11 +118,40 @@ impl AssetResourceHandle {
 }
 
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypedAssetResourceHandle<T: RuntimeResource>(
     AssetResourceHandle,
     core::marker::PhantomData<T>,
 );
+impl<T: RuntimeResource> Clone for TypedAssetResourceHandle<T> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: RuntimeResource> Copy for TypedAssetResourceHandle<T> {}
+impl<T: RuntimeResource> core::fmt::Debug for TypedAssetResourceHandle<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(&format!(
+            "TypedAssetResourceHandle<{}>",
+            core::any::type_name::<T>()
+        ))
+        .field(&self.0)
+        .finish()
+    }
+}
+impl<T: RuntimeResource> core::cmp::PartialEq for TypedAssetResourceHandle<T> {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl<T: RuntimeResource> core::cmp::Eq for TypedAssetResourceHandle<T> {}
+impl<T: RuntimeResource> core::hash::Hash for TypedAssetResourceHandle<T> {
+    #[inline(always)]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state)
+    }
+}
 impl<T: RuntimeResource> TypedAssetResourceHandle<T> {
     #[inline(always)]
     pub const fn into_untyped(self) -> AssetResourceHandle {
@@ -127,6 +170,17 @@ pub enum AssetResource {
 
 pub trait RuntimeResource {
     fn extract_ref(packed: &AssetResource) -> Option<&Self>;
+    fn into_packed(self) -> AssetResource;
+}
+
+pub trait RuntimeResourceSource {
+    type Resource: RuntimeResource;
+
+    fn build_resource(
+        self,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> Self::Resource;
 }
 
 pub struct RuntimeSprite {
@@ -140,6 +194,11 @@ impl RuntimeResource for RuntimeSprite {
             AssetResource::Sprite(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Sprite(self)
     }
 }
 impl RuntimeSprite {
@@ -160,6 +219,11 @@ impl RuntimeResource for RuntimeSpriteAtlas {
             AssetResource::SpriteAtlas(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::SpriteAtlas(self)
     }
 }
 
@@ -288,6 +352,11 @@ impl RuntimeResource for RuntimeTexture2D {
             _ => None,
         }
     }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Texture2D(self)
+    }
 }
 
 pub trait AssetResourceType {
@@ -328,7 +397,7 @@ impl AssetResourceType for peridot_image::StdTexture2DAsset {
         // TODO: batch gfx resource allocation and uploading
         let gfx_resource = mm
             .allocate_device_local_image(
-                engine.graphics(),
+                engine.graphics().device(),
                 br::ImageCreateInfo::new(
                     br::Extent2D { width, height },
                     br::vk::VK_FORMAT_BC7_SRGB_BLOCK,
@@ -344,7 +413,7 @@ impl AssetResourceType for peridot_image::StdTexture2DAsset {
         .expect("gfx_resource.view.create");
         let mut staging_resource = mm
             .allocate_upload_linear_image_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 width,
                 height,
                 peridot::PixelFormat::BC7_SRGB,
@@ -481,6 +550,31 @@ impl AssetResourceType for peridot_sprite_atlas::SpriteAtlasAsset {
     }
 }
 
+pub trait ShaderSemanticVertexLocationProvider {
+    fn vertex_ipnut_location_for_semantic(&self, sem: &peridot::VertexInputSemantic)
+    -> Option<u32>;
+}
+impl ShaderSemanticVertexLocationProvider for RuntimeShader {
+    #[inline(always)]
+    fn vertex_ipnut_location_for_semantic(
+        &self,
+        sem: &peridot::VertexInputSemantic,
+    ) -> Option<u32> {
+        self.vertex_input_semantic_to_location(sem)
+    }
+}
+
+pub struct RuntimeMeshVkPipelineVertexInputState {
+    pub bindings: Vec<br::VertexInputBindingDescription>,
+    pub attributes: Vec<br::VertexInputAttributeDescription>,
+}
+impl RuntimeMeshVkPipelineVertexInputState {
+    #[inline(always)]
+    pub fn build_state<'a>(&'a self) -> br::PipelineVertexInputStateCreateInfo<'a> {
+        br::PipelineVertexInputStateCreateInfo::new(&self.bindings, &self.attributes)
+    }
+}
+
 pub struct RuntimeMeshVertexStream {
     pub buffer_offset: u64,
     pub buffer_stride: u32,
@@ -506,10 +600,255 @@ impl RuntimeResource for RuntimeMesh {
             _ => None,
         }
     }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Mesh(self)
+    }
 }
 impl RuntimeMesh {
+    pub fn vk_pipeline_vertex_input_state(
+        &self,
+        shader: &(impl ShaderSemanticVertexLocationProvider + ?Sized),
+    ) -> RuntimeMeshVkPipelineVertexInputState {
+        let mut bindings = Vec::with_capacity(self.vertex_streams.len());
+        let mut attributes = Vec::new();
+        for (binding, s) in self.vertex_streams.iter().enumerate() {
+            bindings.push(br::VertexInputBindingDescription::per_vertex(
+                binding as _,
+                s.buffer_stride,
+            ));
+
+            for (a, ad) in s.attributes.iter() {
+                let Some(loc) = shader.vertex_ipnut_location_for_semantic(&a.to_semantic()) else {
+                    tracing::warn!(attribute = ?a, "attribute is not supported by the shader, ignoring");
+                    continue;
+                };
+
+                attributes.push(br::VertexInputAttributeDescription(
+                    br::vk::VkVertexInputAttributeDescription {
+                        binding: binding as _,
+                        location: loc,
+                        format: ad.element_type.into_vk_format(),
+                        offset: ad.offset as _,
+                    },
+                ));
+            }
+        }
+
+        RuntimeMeshVkPipelineVertexInputState {
+            bindings,
+            attributes,
+        }
+    }
+
     pub fn vk_pipeline_input_assembly_state(&self) -> br::PipelineInputAssemblyStateCreateInfo {
         br::PipelineInputAssemblyStateCreateInfo::new(self.topology.into_vk())
+    }
+}
+
+impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV2D> {
+    type Resource = RuntimeMesh;
+
+    fn build_resource(
+        self,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> Self::Resource {
+        let vertex_count = self.vertices.len() as u32;
+
+        // TODO: batch resource creation/uploading
+        let mut prealloc = peridot::BufferPrealloc::new(engine.graphics());
+        let pos_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector2F32>(self.vertices.len()));
+        let misc_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector2F32>(self.vertices.len()));
+        let buffer_size = prealloc.total_size();
+        let device_buffer = mm
+            .allocate_device_local_buffer(
+                engine.graphics().device(),
+                prealloc
+                    .build_desc()
+                    .with_usage(br::BufferUsage::TRANSFER_DEST),
+            )
+            .expect("buffer.device.alloc");
+        let mut upload_buffer = mm
+            .allocate_upload_buffer(
+                engine.graphics().device(),
+                prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
+            )
+            .expect("buffer.upload.create");
+        upload_buffer
+            .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| {
+                for (n, v) in self.vertices.into_iter().enumerate() {
+                    unsafe {
+                        p.ptr()
+                            .byte_add(pos_stream_offset as usize)
+                            .cast::<peridot_math::Vector2F32>()
+                            .add(n)
+                            .write(v.pos);
+                        p.ptr()
+                            .byte_add(misc_stream_offset as usize)
+                            .cast::<peridot_math::Vector2F32>()
+                            .add(n)
+                            .write(v.uv);
+                    }
+                }
+            })
+            .expect("buffer.upload.write");
+        engine
+            .submit_commands(|rec| {
+                rec.copy_buffer(
+                    &upload_buffer,
+                    &device_buffer,
+                    &[br::BufferCopy::mirror(0, buffer_size)],
+                )
+                .pipeline_barrier(
+                    br::PipelineStageFlags::TRANSFER,
+                    br::PipelineStageFlags::VERTEX_INPUT,
+                    0,
+                    &[br::MemoryBarrier::new(
+                        br::AccessFlags::TRANSFER.write,
+                        br::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                    )],
+                    &[],
+                    &[],
+                )
+            })
+            .expect("upload.gfx_command");
+
+        RuntimeMesh {
+            gfx_resource: device_buffer,
+            topology: peridot_mesh::PrimitiveTopology::TriangleStrip,
+            vertex_count,
+            vertex_streams: vec![
+                RuntimeMeshVertexStream {
+                    buffer_offset: pos_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector2F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Position,
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float2,
+                        },
+                    )],
+                },
+                RuntimeMeshVertexStream {
+                    buffer_offset: misc_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector2F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Texcoord(0),
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float2,
+                        },
+                    )],
+                },
+            ],
+            index: None,
+        }
+    }
+}
+impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV> {
+    type Resource = RuntimeMesh;
+
+    fn build_resource(
+        self,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> Self::Resource {
+        let vertex_count = self.vertices.len() as u32;
+
+        // TODO: batch resource creation/uploading
+        let mut prealloc = peridot::BufferPrealloc::new(engine.graphics());
+        let pos_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector4F32>(self.vertices.len()));
+        let misc_stream_offset = prealloc
+            .add(peridot::BufferContent::vertices::<peridot_math::Vector4F32>(self.vertices.len()));
+        let buffer_size = prealloc.total_size();
+        let device_buffer = mm
+            .allocate_device_local_buffer(
+                engine.graphics().device(),
+                prealloc
+                    .build_desc()
+                    .with_usage(br::BufferUsage::TRANSFER_DEST),
+            )
+            .expect("buffer.device.alloc");
+        let mut upload_buffer = mm
+            .allocate_upload_buffer(
+                engine.graphics().device(),
+                prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
+            )
+            .expect("buffer.upload.create");
+        upload_buffer
+            .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| {
+                for (n, v) in self.vertices.into_iter().enumerate() {
+                    unsafe {
+                        p.ptr()
+                            .byte_add(pos_stream_offset as usize)
+                            .cast::<peridot_math::Vector4F32>()
+                            .add(n)
+                            .write(v.pos);
+                        p.ptr()
+                            .byte_add(misc_stream_offset as usize)
+                            .cast::<peridot_math::Vector4F32>()
+                            .add(n)
+                            .write(v.uv);
+                    }
+                }
+            })
+            .expect("buffer.upload.write");
+        engine
+            .submit_commands(|rec| {
+                rec.copy_buffer(
+                    &upload_buffer,
+                    &device_buffer,
+                    &[br::BufferCopy::mirror(0, buffer_size)],
+                )
+                .pipeline_barrier(
+                    br::PipelineStageFlags::TRANSFER,
+                    br::PipelineStageFlags::VERTEX_INPUT,
+                    0,
+                    &[br::MemoryBarrier::new(
+                        br::AccessFlags::TRANSFER.write,
+                        br::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                    )],
+                    &[],
+                    &[],
+                )
+            })
+            .expect("upload.gfx_command");
+
+        RuntimeMesh {
+            gfx_resource: device_buffer,
+            topology: peridot_mesh::PrimitiveTopology::TriangleStrip,
+            vertex_count,
+            vertex_streams: vec![
+                RuntimeMeshVertexStream {
+                    buffer_offset: pos_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector4F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Position,
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float4,
+                        },
+                    )],
+                },
+                RuntimeMeshVertexStream {
+                    buffer_offset: misc_stream_offset,
+                    buffer_stride: size_of::<peridot_math::Vector4F32>() as _,
+                    attributes: vec![(
+                        peridot_mesh::Attribute::Texcoord(0),
+                        peridot_mesh::AttributeData {
+                            offset: 0,
+                            element_type: peridot_mesh::BufferElementType::Float4,
+                        },
+                    )],
+                },
+            ],
+            index: None,
+        }
     }
 }
 
@@ -581,13 +920,13 @@ impl AssetResourceType for peridot_mesh::AssetCore {
         // TODO: batch resource creation/uploading
         let buffer = mm
             .allocate_device_local_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 br::BufferCreateInfo::new(buffer_top, vk_buffer_usage),
             )
             .expect("buffer.create");
         let mut upload_buffer = mm
             .allocate_upload_buffer(
-                engine.graphics(),
+                engine.graphics().device(),
                 br::BufferCreateInfo::new(buffer_top, br::BufferUsage::TRANSFER_SRC),
             )
             .expect("upload_buffer.create");
@@ -654,6 +993,12 @@ impl AssetResourceType for peridot_mesh::AssetCore {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RuntimeShaderMaterialVkDescriptorSlot {
+    UniformBuffer { binding: u32, count: u32 },
+    CombinedImageSampler { binding: u32, count: u32 },
+}
+
 pub struct RuntimeShader {
     pub asset: peridot_shader::asset::AssetVk,
     pub module: br::ShaderModuleObject<peridot::VulkanGfx>,
@@ -661,7 +1006,8 @@ pub struct RuntimeShader {
     pub material_uniform_buffer_range_by_descriptor:
         HashMap<peridot_shader::asset::AssetDescriptorPointer, core::range::Range<br::DeviceSize>>,
     pub material_uniform_buffer_size: br::DeviceSize,
-    pub descriptor_set_layouts: Box<[br::DescriptorSetLayoutObject<peridot::VulkanGfx>]>,
+    pub material_vk_descriptor_set_first_index: u32,
+    pub material_vk_descriptor_slots_per_set: Vec<Vec<RuntimeShaderMaterialVkDescriptorSlot>>,
     pub descriptor_pool_size_per_set: Box<[RuntimeShaderDescriptorPoolSize]>,
 }
 impl RuntimeResource for RuntimeShader {
@@ -671,6 +1017,11 @@ impl RuntimeResource for RuntimeShader {
             AssetResource::Shader(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Shader(self)
     }
 }
 impl RuntimeShader {
@@ -779,23 +1130,25 @@ impl RuntimeShader {
             .find(|x| x.name == name)
             .expect("no material property found");
         sink.push(
-            descriptor_sets[p.descriptor.set as usize]
+            descriptor_sets
+                [p.descriptor.set as usize - self.material_vk_descriptor_set_first_index as usize]
                 .binding_at(p.descriptor.binding)
                 .write(br::DescriptorContents::CombinedImageSampler(vec![info])),
         );
     }
 
     #[inline(always)]
-    pub fn write_descriptor_sets<'r>(
+    pub fn write_material_descriptor_sets<'r>(
         &self,
-        descriptor_sets: &[br::DescriptorSet],
+        material_descriptor_sets: &[br::DescriptorSet],
         material_uniform_buffer: &'r (impl br::VkHandle<Handle = br::vk::VkBuffer> + ?Sized),
         material_uniform_buffer_offset: br::DeviceSize,
         sink: &mut Vec<br::DescriptorSetWriteInfo<'r>>,
     ) {
         for (dp, &range) in self.material_uniform_buffer_range_by_descriptor.iter() {
             sink.push(
-                descriptor_sets[dp.set as usize]
+                material_descriptor_sets
+                    [dp.set as usize - self.material_vk_descriptor_set_first_index as usize]
                     .binding_at(dp.binding)
                     .write(br::DescriptorContents::UniformBuffer(vec![
                         br::DescriptorBufferInfo::new(
@@ -812,6 +1165,7 @@ impl RuntimeShader {
 pub struct RuntimeShaderDescriptorPoolSize {
     pub combined_image_sampler: u32,
     pub uniform_buffer: u32,
+    pub uniform_buffer_dynamic: u32,
 }
 
 impl AssetResourceType for peridot_shader::asset::AssetCore {
@@ -903,38 +1257,72 @@ impl AssetResourceType for peridot_shader::asset::AssetCore {
             .unwrap_or(0);
         let mut descriptor_set_layouts = Vec::with_capacity((max_set_number + 1) as _);
         let mut descriptor_pool_size_per_set = Vec::with_capacity((max_set_number + 1) as _);
+        let mut material_vk_descriptor_slots_per_set = Vec::new();
+        let mut material_vk_descriptor_set_first_index = None;
         for set in 0..=max_set_number {
             let mut pool_size = RuntimeShaderDescriptorPoolSize {
                 combined_image_sampler: 0,
                 uniform_buffer: 0,
+                uniform_buffer_dynamic: 0,
             };
 
             let mut bindings = Vec::new();
             if let Some(pd) = asset.object_parameters_placement
                 && set == pd.set
             {
-                bindings.push(br::DescriptorType::UniformBuffer.make_binding(pd.binding, 1));
-                pool_size.uniform_buffer += 1;
+                bindings.push(br::DescriptorType::UniformBufferDynamic.make_binding(pd.binding, 1));
+                pool_size.uniform_buffer_dynamic += 1;
             }
             if let Some(pd) = asset.camera_parameters_placement
                 && set == pd.set
             {
-                bindings.push(br::DescriptorType::UniformBuffer.make_binding(pd.binding, 1));
-                pool_size.uniform_buffer += 1;
+                bindings.push(br::DescriptorType::UniformBufferDynamic.make_binding(pd.binding, 1));
+                pool_size.uniform_buffer_dynamic += 1;
             }
+            let mut material_vk_descriptor_slot_emitted =
+                if material_vk_descriptor_set_first_index.is_some() {
+                    // already seen material property set
+                    material_vk_descriptor_slots_per_set.push(Vec::new());
+                    true
+                } else {
+                    false
+                };
             bindings.extend(
                 asset
                     .input_variable_layout
                     .iter()
                     .filter(|(k, _)| k.set == set)
-                    .map(|(k, v)| match v {
-                        peridot_shader::asset::AssetInputVariableLayoutVk::CombinedImageSampler => {
+                    .map(|(k, v)| match *v {
+                        peridot_shader::asset::AssetInputVariableLayoutVk::CombinedImageSampler { is_material_property } => {
+                            if is_material_property {
+                                let sink = if material_vk_descriptor_slot_emitted {
+                                    material_vk_descriptor_slots_per_set.last_mut().expect("no last set")
+                                } else {
+                                    material_vk_descriptor_slot_emitted = true;
+                                    material_vk_descriptor_slots_per_set.push_mut(Vec::new())
+                                };
+                                sink.push(RuntimeShaderMaterialVkDescriptorSlot::CombinedImageSampler { binding: k.binding, count: 1 });
+                                material_vk_descriptor_set_first_index.get_or_insert(k.set);
+                            }
+
                             pool_size.combined_image_sampler += 1;
                             br::DescriptorType::CombinedImageSampler.make_binding(k.binding, 1)
                         }
                         peridot_shader::asset::AssetInputVariableLayoutVk::UniformBuffer {
+                            is_material_property,
                             ..
                         } => {
+                            if is_material_property {
+                                let sink = if material_vk_descriptor_slot_emitted {
+                                    material_vk_descriptor_slots_per_set.last_mut().expect("no last set")
+                                } else {
+                                    material_vk_descriptor_slot_emitted = true;
+                                    material_vk_descriptor_slots_per_set.push_mut(Vec::new())
+                                };
+                                sink.push(RuntimeShaderMaterialVkDescriptorSlot::UniformBuffer { binding: k.binding, count: 1 });
+                                material_vk_descriptor_set_first_index.get_or_insert(k.set);
+                            }
+
                             pool_size.uniform_buffer += 1;
                             br::DescriptorType::UniformBuffer.make_binding(k.binding, 1)
                         }
@@ -958,7 +1346,9 @@ impl AssetResourceType for peridot_shader::asset::AssetCore {
             shader_stages_with_entry_point_name,
             material_uniform_buffer_range_by_descriptor,
             material_uniform_buffer_size: material_uniform_buffer_top as _,
-            descriptor_set_layouts: descriptor_set_layouts.into_boxed_slice(),
+            material_vk_descriptor_set_first_index: material_vk_descriptor_set_first_index
+                .unwrap_or(0),
+            material_vk_descriptor_slots_per_set,
             descriptor_pool_size_per_set: descriptor_pool_size_per_set.into_boxed_slice(),
         }))
     }
@@ -978,6 +1368,11 @@ impl RuntimeResource for RuntimeMaterial {
             AssetResource::Material(x) => Some(x),
             _ => None,
         }
+    }
+
+    #[inline(always)]
+    fn into_packed(self) -> AssetResource {
+        AssetResource::Material(self)
     }
 }
 impl RuntimeMaterial {
@@ -1019,11 +1414,19 @@ impl AssetResourceType for MaterialAsset {
                 MaterialPropertySlot::Float2(x) => MaterialPropertySlot::Float2(x),
                 MaterialPropertySlot::Float3(x) => MaterialPropertySlot::Float3(x),
                 MaterialPropertySlot::Float4(x) => MaterialPropertySlot::Float4(x),
+                MaterialPropertySlot::Float4x4(x) => MaterialPropertySlot::Float4x4(x),
                 MaterialPropertySlot::Texture2D(r) => MaterialPropertySlot::Texture2D(
                     dep_loader
                         .load_by_id::<StdTexture2DAsset>(&r, engine, mm)
                         .expect("dep prop tex2d")
                         .expect("no dep prop tex2d")
+                        .into_untyped(),
+                ),
+                MaterialPropertySlot::Sprite2D(r) => MaterialPropertySlot::Sprite2D(
+                    dep_loader
+                        .load_by_id::<SpriteAsset>(&r, engine, mm)
+                        .expect("dep prop sprite2d")
+                        .expect("no dep prop sprite2d")
                         .into_untyped(),
                 ),
             };

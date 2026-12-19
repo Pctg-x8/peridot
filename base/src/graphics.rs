@@ -84,7 +84,7 @@ impl<'s> VulkanExtension<'s> {
         Self::new(c"VK_KHR_maintenance2").promoted(br::Version::new(1, 1, 0));
 }
 
-pub(crate) struct VulkanGfxInner {
+pub struct VulkanGfxInner {
     pub(crate) instance: br::vk::VkInstance,
     pub(crate) adapter: br::vk::VkPhysicalDevice,
     pub(crate) device: br::vk::VkDevice,
@@ -93,6 +93,7 @@ pub(crate) struct VulkanGfxInner {
     vk_version: br::Version,
     enabled_extension_names: HashSet<CString>,
     cached_adapter_properties: CachedAdapterProperties,
+    pub supported_depth_stencil_attachment_formats: Box<[(br::Format, FormatComponentBits)]>,
     #[cfg(feature = "debug")]
     debug_instance: Option<(
         br::vk::VkDebugUtilsMessengerEXT,
@@ -389,14 +390,44 @@ impl VulkanGfx {
             std::process::abort();
         };
 
-        #[allow(unused_mut)]
-        let mut device_layers = Vec::new();
-        #[cfg(feature = "debug")]
-        if validation_layer_available {
-            device_layers.push(c"VK_LAYER_KHRONOS_validation".into());
+        let mut supported_depth_stencil_attachment_formats = Vec::new();
+        for (f, c) in [
+            (br::vk::VK_FORMAT_D16_UNORM, FormatComponentBits::depth(16)),
+            (
+                br::vk::VK_FORMAT_D16_UNORM_S8_UINT,
+                FormatComponentBits::depth_stencil(16, 8),
+            ),
+            (
+                br::vk::VK_FORMAT_D24_UNORM_S8_UINT,
+                FormatComponentBits::depth_stencil(24, 8),
+            ),
+            (br::vk::VK_FORMAT_D32_SFLOAT, FormatComponentBits::depth(32)),
+            (
+                br::vk::VK_FORMAT_D32_SFLOAT_S8_UINT,
+                FormatComponentBits::depth_stencil(32, 8),
+            ),
+            (
+                br::vk::VK_FORMAT_X8_D24_UNORM_PACK32,
+                FormatComponentBits::depth(24),
+            ),
+            (br::vk::VK_FORMAT_S8_UINT, FormatComponentBits::stencil(8)),
+        ] {
+            let props = adapter.format_properties(f);
+
+            if (props.optimalTilingFeatures
+                & br::vk::VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+                != 0
+            {
+                supported_depth_stencil_attachment_formats.push((f, c));
+            }
         }
 
-        tracing::debug!(?device_layers, ?device_extensions, "VkDevice setup");
+        tracing::debug!(
+            ?supported_depth_stencil_attachment_formats,
+            "supported formats enumerated"
+        );
+
+        tracing::debug!(?device_extensions, "VkDevice setup");
 
         enum Features<'r> {
             Standard(br::vk::VkPhysicalDeviceFeatures),
@@ -432,8 +463,7 @@ impl VulkanGfx {
             .iter()
             .map(|&x| x.into())
             .collect::<Vec<_>>();
-        let device_cinfo =
-            br::DeviceCreateInfo::new(&device_queues, &device_layers, &device_cinfo_extensions);
+        let device_cinfo = br::DeviceCreateInfo::new(&device_queues, &[], &device_cinfo_extensions);
         let device_cinfo = match features {
             Features::Standard(ref f) => device_cinfo.with_features(f),
             Features::Extendable(ref f) => device_cinfo.with_next(f),
@@ -478,6 +508,8 @@ impl VulkanGfx {
             vk_version,
             cached_adapter_properties: CachedAdapterProperties::new(),
             graphics_queue_family_index: gqf_index,
+            supported_depth_stencil_attachment_formats: supported_depth_stencil_attachment_formats
+                .into_boxed_slice(),
             memory_type_manager,
             adapter: adapter.unmanage().0,
             device: device.unmanage().0,
@@ -487,6 +519,11 @@ impl VulkanGfx {
             bind_buffer_memory2_fn: OnceValue::new(),
             bind_image_memory2_fn: OnceValue::new(),
         }))
+    }
+
+    #[inline(always)]
+    pub fn core(&self) -> &VulkanGfxInner {
+        &self.0
     }
 
     #[inline]
@@ -737,6 +774,21 @@ impl VulkanGfx {
     #[inline]
     pub unsafe fn load_function<F: br::vk::PFN>(&self) -> F {
         unsafe { br::vk::load_function_unconstrainted(&br::DeviceResolverImpl(self.0.device)) }
+    }
+
+    pub fn extension_is_available(&self, name: &CStr) -> bool {
+        self.0.enabled_extension_names.contains(name)
+    }
+
+    #[inline(always)]
+    pub fn is_extension_available(&self, ext: &VulkanExtension) -> bool {
+        ext.promoted.is_some_and(|x| self.0.vk_version >= x)
+            || self.0.enabled_extension_names.contains(ext.name)
+    }
+
+    #[inline(always)]
+    pub fn vk_version(&self) -> &br::Version {
+        &self.0.vk_version
     }
 }
 impl br::VkHandle for VulkanGfx {
@@ -1141,25 +1193,27 @@ impl Graphics {
         }
     }
 
+    #[inline(always)]
     pub const fn graphics_queue_family_index(&self) -> u32 {
         self.graphics_queue.family
     }
 
+    #[inline(always)]
     pub fn vk_extension_is_available(&self, name: &CStr) -> bool {
-        self.gfx_device.0.enabled_extension_names.contains(name)
+        self.gfx_device.extension_is_available(name)
     }
 
     #[inline(always)]
     pub fn is_extension_available(&self, ext: &VulkanExtension) -> bool {
-        ext.promoted
-            .is_some_and(|x| self.gfx_device.0.vk_version >= x)
-            || self.gfx_device.0.enabled_extension_names.contains(ext.name)
+        self.gfx_device.is_extension_available(ext)
     }
 
+    #[inline(always)]
     pub fn vk_version(&self) -> &br::Version {
-        &self.gfx_device.0.vk_version
+        self.gfx_device.vk_version()
     }
 
+    #[inline(always)]
     pub fn wait_operations(&mut self) -> br::Result<()> {
         unsafe { br::vkfn_wrapper::device_wait_idle(self.gfx_device.native_device_ref()) }
     }
@@ -1340,6 +1394,40 @@ impl MemoryTypeManager {
         }
         for mt in &self.host_memory_types {
             tracing::info!(target: "peridot::diag", ?mt, "Host Visible Memory Type");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FormatComponentBits {
+    pub depth: Option<u8>,
+    pub stencil: Option<u8>,
+}
+impl FormatComponentBits {
+    pub const EMPTY: Self = Self {
+        depth: None,
+        stencil: None,
+    };
+
+    pub const fn depth(bits: u8) -> Self {
+        Self {
+            depth: Some(bits),
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn stencil(bits: u8) -> Self {
+        Self {
+            stencil: Some(bits),
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn depth_stencil(depth: u8, stencil: u8) -> Self {
+        Self {
+            depth: Some(depth),
+            stencil: Some(stencil),
+            ..Self::EMPTY
         }
     }
 }

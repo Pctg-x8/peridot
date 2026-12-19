@@ -19,6 +19,7 @@ num = "*"
 parking_lot = "0.12"
 rand.workspace = true
 rand_pcg.workspace = true
+bitflags.workspace = true
 
 peridot-types.path = "../base-types"
 peridot-archive = { path = "../modules/archive" }

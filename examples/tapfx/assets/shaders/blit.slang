@@ -6,7 +6,6 @@ struct VertexOutput {
 }
 
 struct Parameters {
-  float4x4 projection;
   float time;
   float2 offset;
   Sampler2D tex;
@@ -16,14 +15,14 @@ ParameterBlock<Parameters> params;
 
 [shader("vertex")]
 VertexOutput vertMain([peridot::vertex] float2 pos: POSITION,
-                      [peridot::vertex] float2 uv: TEXCOORD0) {
+                      [peridot::vertex] float2 uv: TEXCOORD0,
+                      peridot::VertexShaderContext ctx) {
   let scaling =
       (params.time * 2.0) >= 1.0 ? 0.0 : (1.0 - pow(1.0 - params.time, 8.0));
 
   VertexOutput vo;
 
-  vo.pos =
-      mul(params.projection, float4(params.offset + pos * scaling, 0.5, 1.0));
+  vo.pos = ctx.objectToClipSpace(float4(params.offset + pos * scaling, 0.5, 1.0));
   vo.fragInput.uv = uv;
   vo.fragInput.alpha = pow(1.0 - params.time, 1.8);
 
