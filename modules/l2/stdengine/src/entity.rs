@@ -149,10 +149,15 @@ pub(crate) struct CameraInternalData {
 }
 
 bitflags! {
+    /// Depth/Stencilバッファの要求フラグ emptyの場合(DEPTHもSTENCILも指定しない場合)は要求なし
     #[derive(Debug, Clone, Copy)]
     pub struct CameraDepthStencilBufferRequirement : u8 {
+        /// Depthが必要
         const DEPTH = 0x01;
+        /// Stencilが必要
         const STENCIL = 0x02;
+        /// より精度（ビット幅）の高いDepth形式を優先する
+        /// 指定しない場合は低いものが優先される（メモリ使用量が少ないものを選ぶ）
         const PRECISE_DEPTH = 0x04;
     }
 }
