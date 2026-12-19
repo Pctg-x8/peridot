@@ -93,7 +93,7 @@ pub(crate) struct VulkanGfxInner {
     vk_version: br::Version,
     enabled_extension_names: HashSet<CString>,
     cached_adapter_properties: CachedAdapterProperties,
-    pub supported_depth_stencil_attachment_formats: Box<[(br::Format, FormatComponents)]>,
+    pub supported_depth_stencil_attachment_formats: Box<[(br::Format, FormatComponentBits)]>,
     #[cfg(feature = "debug")]
     debug_instance: Option<(
         br::vk::VkDebugUtilsMessengerEXT,
@@ -392,25 +392,25 @@ impl VulkanGfx {
 
         let mut supported_depth_stencil_attachment_formats = Vec::new();
         for (f, c) in [
-            (br::vk::VK_FORMAT_D16_UNORM, FormatComponents::DEPTH),
+            (br::vk::VK_FORMAT_D16_UNORM, FormatComponentBits::depth(16)),
             (
                 br::vk::VK_FORMAT_D16_UNORM_S8_UINT,
-                FormatComponents::DEPTH_STENCIL,
+                FormatComponentBits::depth_stencil(16, 8),
             ),
             (
                 br::vk::VK_FORMAT_D24_UNORM_S8_UINT,
-                FormatComponents::DEPTH_STENCIL,
+                FormatComponentBits::depth_stencil(24, 8),
             ),
-            (br::vk::VK_FORMAT_D32_SFLOAT, FormatComponents::DEPTH),
+            (br::vk::VK_FORMAT_D32_SFLOAT, FormatComponentBits::depth(32)),
             (
                 br::vk::VK_FORMAT_D32_SFLOAT_S8_UINT,
-                FormatComponents::DEPTH_STENCIL,
+                FormatComponentBits::depth_stencil(32, 8),
             ),
             (
                 br::vk::VK_FORMAT_X8_D24_UNORM_PACK32,
-                FormatComponents::DEPTH,
+                FormatComponentBits::depth(24),
             ),
-            (br::vk::VK_FORMAT_S8_UINT, FormatComponents::STENCIL),
+            (br::vk::VK_FORMAT_S8_UINT, FormatComponentBits::stencil(8)),
         ] {
             let props = adapter.format_properties(f);
 
@@ -1393,12 +1393,36 @@ impl MemoryTypeManager {
     }
 }
 
-bitflags::bitflags! {
-    #[derive(Debug, Clone, Copy)]
-    pub struct FormatComponents : u8 {
-        const DEPTH = 0x01;
-        const STENCIL = 0x02;
+#[derive(Debug, Clone, Default)]
+pub struct FormatComponentBits {
+    pub depth: Option<u8>,
+    pub stencil: Option<u8>,
+}
+impl FormatComponentBits {
+    pub const EMPTY: Self = Self {
+        depth: None,
+        stencil: None,
+    };
 
-        const DEPTH_STENCIL = Self::DEPTH.bits() | Self::STENCIL.bits();
+    pub const fn depth(bits: u8) -> Self {
+        Self {
+            depth: Some(bits),
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn stencil(bits: u8) -> Self {
+        Self {
+            stencil: Some(bits),
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn depth_stencil(depth: u8, stencil: u8) -> Self {
+        Self {
+            depth: Some(depth),
+            stencil: Some(stencil),
+            ..Self::EMPTY
+        }
     }
 }
