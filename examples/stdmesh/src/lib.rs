@@ -1,5 +1,5 @@
 use bedrock::{self as br};
-use peridot_stdengine::{CameraData, Engine as StdEngine, EntityRenderData, MaterialPropertyBlock};
+use peridot_stdengine::{CameraData, Engine as StdEngine, EntityRenderData, MaterialPropertyBlock, CameraDepthStencilBufferRequirement};
 
 pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e, NL>) {
     let mut std_engine = StdEngine::new(e);
@@ -12,7 +12,7 @@ pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e
             },
             depth_range: (0.1f32..100.0f32).into(),
             output_size: std_engine.final_rt_size(),
-            depth_buffer_format: Some(br::vk::VK_FORMAT_D16_UNORM),
+            depth_stencil: CameraDepthStencilBufferRequirement::DEPTH,
             order: 0,
         },
         &mut std_engine,

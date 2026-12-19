@@ -1,4 +1,4 @@
-use peridot_stdengine::{CameraData, Engine as StdEngine, EntityRenderData, MaterialPropertyBlock};
+use peridot_stdengine::{CameraData, Engine as StdEngine, EntityRenderData, MaterialPropertyBlock, CameraDepthStencilBufferRequirement};
 
 pub const INPUT_PLANE_DOWN: u16 = 0;
 pub const INPUT_PLANE_LEFT: u8 = 0;
@@ -31,7 +31,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             },
             depth_range: (0.1f32..10.0f32).into(),
             output_size: std_engine.final_rt_size(),
-            depth_buffer_format: None,
+            depth_stencil: CameraDepthStencilBufferRequirement::empty(),
             order: 0,
         },
         &mut std_engine,

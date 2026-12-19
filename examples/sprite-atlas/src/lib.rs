@@ -1,10 +1,7 @@
 use bedrock::{self as br};
 use peridot_material::MaterialPropertySlot;
-use peridot_stdengine::{CameraData, EntityRenderData, MaterialPropertyBlock};
+use peridot_stdengine::{CameraData, EntityRenderData, MaterialPropertyBlock, CameraDepthStencilBufferRequirement};
 use rand::{Rng, seq::IndexedRandom};
-
-// TODO: 自動で推定できるようにする
-const DEPTH_BUFFER_FORMAT: br::Format = br::vk::VK_FORMAT_D32_SFLOAT;
 
 pub async fn game_main(e: &mut peridot::Engine<'_, impl peridot::NativeLinker>) {
     let mut std_engine = peridot_stdengine::Engine::new(e);
@@ -17,7 +14,7 @@ pub async fn game_main(e: &mut peridot::Engine<'_, impl peridot::NativeLinker>) 
             },
             depth_range: (0.1f32..100.0f32).into(),
             output_size: std_engine.final_rt_size(),
-            depth_buffer_format: Some(DEPTH_BUFFER_FORMAT),
+            depth_stencil: CameraDepthStencilBufferRequirement::DEPTH,
             order: 0,
         },
         &mut std_engine,

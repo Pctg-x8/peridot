@@ -84,7 +84,7 @@ impl<'s> VulkanExtension<'s> {
         Self::new(c"VK_KHR_maintenance2").promoted(br::Version::new(1, 1, 0));
 }
 
-pub(crate) struct VulkanGfxInner {
+pub struct VulkanGfxInner {
     pub(crate) instance: br::vk::VkInstance,
     pub(crate) adapter: br::vk::VkPhysicalDevice,
     pub(crate) device: br::vk::VkDevice,
@@ -519,6 +519,11 @@ impl VulkanGfx {
             bind_buffer_memory2_fn: OnceValue::new(),
             bind_image_memory2_fn: OnceValue::new(),
         }))
+    }
+
+    #[inline(always)]
+    pub fn core(&self) -> &VulkanGfxInner {
+        &self.0
     }
 
     #[inline]

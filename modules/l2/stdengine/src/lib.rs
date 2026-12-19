@@ -342,34 +342,28 @@ pub fn populate_render_commands(
         let mut framebuffer_attachments =
             vec![e.final_rt.image_views[target_backbuffer_index as usize].as_transparent_ref()];
         let mut clear_values = vec![br::ClearValue::color_f32([0.0; 4])];
-        let main_subpass_depth_stencil_attachment = if let Some(x) = camera.depth_buffer_format {
-            attachment_descriptions.push(
-                crate::gfx::vk::VulkanGfxRenderPassAttachmentDescription {
-                    format: x,
-                    layout: br::ImageLayout::DepthStencilAttachmentOpt.from_undefined(),
-                    load_op: br::LoadOp::Clear,
-                    store_op: br::StoreOp::DontCare,
-                    stencil_load_op: br::LoadOp::DontCare,
-                    stencil_store_op: br::StoreOp::DontCare,
-                },
-            );
-            framebuffer_attachments.push(
-                camera_internal
-                    .depth_buffer
-                    .as_ref()
-                    .expect("no depth buffer setup")
-                    .gfx_resource
-                    .as_transparent_ref(),
-            );
-            clear_values.push(br::ClearValue::depth_stencil(1.0, 0));
+        let main_subpass_depth_stencil_attachment =
+            if let Some(ref x) = camera_internal.depth_buffer {
+                attachment_descriptions.push(
+                    crate::gfx::vk::VulkanGfxRenderPassAttachmentDescription {
+                        format: x.format,
+                        layout: br::ImageLayout::DepthStencilAttachmentOpt.from_undefined(),
+                        load_op: br::LoadOp::Clear,
+                        store_op: br::StoreOp::DontCare,
+                        stencil_load_op: br::LoadOp::DontCare,
+                        stencil_store_op: br::StoreOp::DontCare,
+                    },
+                );
+                framebuffer_attachments.push(x.gfx_resource.as_transparent_ref());
+                clear_values.push(br::ClearValue::depth_stencil(1.0, 0));
 
-            Some(br::AttachmentReference::new(
-                attachment_descriptions.len() as u32 - 1,
-                br::ImageLayout::DepthStencilAttachmentOpt,
-            ))
-        } else {
-            None
-        };
+                Some(br::AttachmentReference::new(
+                    attachment_descriptions.len() as u32 - 1,
+                    br::ImageLayout::DepthStencilAttachmentOpt,
+                ))
+            } else {
+                None
+            };
         let render_pass = e.gfx.render_pass_store.query(
             crate::gfx::vk::VulkanGfxRenderPassShape {
                 attachment_descriptions,

@@ -2,6 +2,7 @@ use core::num::NonZeroUsize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bedrock as br;
+use bitflags::bitflags;
 use peridot_math::{
     Matrix4, Matrix4F32, One, ProjectionMethod, Quaternion, QuaternionF32, Vector2, Vector3,
     Vector3F32, Zero,
@@ -131,7 +132,7 @@ pub struct CameraData {
     pub projection_method: ProjectionMethod,
     pub depth_range: core::range::Range<f32>,
     pub output_size: Vector2<u32>,
-    pub depth_buffer_format: Option<br::Format>,
+    pub depth_stencil: CameraDepthStencilBufferRequirement,
     pub order: i32,
 }
 
@@ -145,6 +146,15 @@ pub(crate) struct CameraInternalData {
     pub bound_entity: EntityHandle,
     pub graphic_device_data_slot_index: Option<usize>,
     pub depth_buffer: Option<CameraActiveDepthBufferData>,
+}
+
+bitflags! {
+    #[derive(Debug, Clone, Copy)]
+    pub struct CameraDepthStencilBufferRequirement : u8 {
+        const DEPTH = 0x01;
+        const STENCIL = 0x02;
+        const PRECISE_DEPTH = 0x04;
+    }
 }
 
 pub struct ObjectDataStorage {
@@ -357,9 +367,65 @@ impl ObjectDataStorage {
                 .camera_uniform_copies
                 .push((uniform_offset, staging_offset));
 
+            let depth_stencil_format = if !camera.depth_stencil.intersects(
+                CameraDepthStencilBufferRequirement::DEPTH
+                    | CameraDepthStencilBufferRequirement::STENCIL,
+            ) {
+                // neither DEPTH nor STENCIL selected
+                None
+            } else {
+                let mut candidates = gfx
+                    .base
+                    .core()
+                    .supported_depth_stencil_attachment_formats
+                    .iter()
+                    .filter(|(_, c)| {
+                        let cond1 = if camera
+                            .depth_stencil
+                            .contains(CameraDepthStencilBufferRequirement::DEPTH)
+                        {
+                            c.depth.is_some()
+                        } else {
+                            // not specified: dont care
+                            true
+                        };
+                        let cond2 = if camera
+                            .depth_stencil
+                            .contains(CameraDepthStencilBufferRequirement::STENCIL)
+                        {
+                            c.stencil.is_some()
+                        } else {
+                            // not specified: dont care
+                            true
+                        };
+
+                        cond1 && cond2
+                    })
+                    .collect::<Vec<_>>();
+
+                let prefer_precise_depth = camera
+                    .depth_stencil
+                    .contains(CameraDepthStencilBufferRequirement::PRECISE_DEPTH);
+
+                if prefer_precise_depth {
+                    // prefer precise(more-bits) depth
+                    candidates.sort_by(|(_, a), (_, b)| b.depth.cmp(&a.depth));
+                } else {
+                    // prefer coarse(less-memory) depth
+                    candidates.sort_by(|(_, a), (_, b)| a.depth.cmp(&b.depth));
+                }
+
+                Some(
+                    candidates
+                        .first()
+                        .expect("no required depth-stencil format is available")
+                        .0,
+                )
+            };
+
             match camera_internal.depth_buffer {
                 None => {
-                    if let Some(df) = camera.depth_buffer_format {
+                    if let Some(df) = depth_stencil_format {
                         // activate depth buffer
                         let b = gfx
                             .device_memory_manager
@@ -385,7 +451,7 @@ impl ObjectDataStorage {
                         });
                     }
                 }
-                Some(ref x) => match camera.depth_buffer_format {
+                Some(ref x) => match depth_stencil_format {
                     None => {
                         // release buffer
                         camera_internal.depth_buffer = None;
