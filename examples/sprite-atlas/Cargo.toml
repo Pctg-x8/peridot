@@ -14,5 +14,7 @@ peridot-rendering-configuration = { path = "../../modules/rendering-configuratio
 peridot-memory-manager = { path = "../../modules/memory-manager" }
 peridot-sprite-atlas = { path = "../../modules/sprite-atlas", features = ["with-loader-impl"] }
 peridot-runtime-asset-manager = { path = "../../modules/runtime-asset-manager" }
+peridot-stdengine = { path = "../../modules/l2/stdengine" }
+peridot-material = { path = "../../modules/material" }
 ktx = { path = "../../thirdparty/ktx" }
 rand = "0.9"

@@ -553,7 +553,7 @@ impl peridot::PlatformPresenter for Presenter {
         &self,
         recorder: bedrock::CmdRecord<'r>,
     ) -> bedrock::CmdRecord<'r> {
-        self.sc.emit_initialize_back_buffer_commands(recorder)
+        recorder
     }
 
     fn next_back_buffer_index(&mut self) -> bedrock::Result<u32> {

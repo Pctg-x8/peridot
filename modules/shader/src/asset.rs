@@ -271,19 +271,27 @@ pub struct AssetDescriptorSlotFieldVk {
 
 #[derive(Debug)]
 pub enum AssetInputVariableLayoutVk {
-    CombinedImageSampler,
+    CombinedImageSampler {
+        is_material_property: bool,
+    },
     UniformBuffer {
+        is_material_property: bool,
         fields: Vec<AssetDescriptorSlotFieldVk>,
     },
 }
 impl AssetInputVariableLayoutVk {
     fn write(&self, w: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
-        match self {
-            Self::CombinedImageSampler => {
-                w.write_all(&[0])?;
+        match *self {
+            Self::CombinedImageSampler {
+                is_material_property,
+            } => {
+                w.write_all(&[0 | if is_material_property { 0x80u8 } else { 0x00 }])?;
             }
-            Self::UniformBuffer { fields } => {
-                w.write_all(&[128])?;
+            Self::UniformBuffer {
+                ref fields,
+                is_material_property,
+            } => {
+                w.write_all(&[64 | if is_material_property { 0x80u8 } else { 0x00 }])?;
                 VariableULong(fields.len() as _).write(w)?;
                 let mut fields = fields.iter().collect::<Vec<_>>();
                 fields.sort_by_key(|v| v.offset);
@@ -305,9 +313,12 @@ impl AssetInputVariableLayoutVk {
     fn read(r: &mut (impl BufRead + ?Sized), is_native_endian: bool) -> std::io::Result<Self> {
         let mut discriminant = [0u8];
         r.read_exact(&mut discriminant)?;
-        match discriminant[0] {
-            0 => Ok(Self::CombinedImageSampler),
-            128 => {
+        let is_material_property = discriminant[0] & 0x80 != 0;
+        match discriminant[0] & 0x7f {
+            0 => Ok(Self::CombinedImageSampler {
+                is_material_property,
+            }),
+            64 => {
                 let field_count = VariableULong::read(r)?.0 as usize;
                 let mut fields = Vec::with_capacity(field_count);
                 for _ in 0..field_count {
@@ -331,7 +342,10 @@ impl AssetInputVariableLayoutVk {
                     });
                 }
 
-                Ok(Self::UniformBuffer { fields })
+                Ok(Self::UniformBuffer {
+                    fields,
+                    is_material_property,
+                })
             }
             v => unreachable!("invalid discriminant byte: {v}"),
         }
@@ -348,6 +362,7 @@ pub struct AssetVk {
     pub object_parameters_placement: Option<AssetDescriptorPointer>,
     pub camera_parameters_placement: Option<AssetDescriptorPointer>,
     pub blending: FragmentShaderBlendingConfiguration,
+    pub render_order: i32,
 }
 impl peridot::LogicalAssetData for AssetVk {
     const ASSET_TYPE: peridot::AssetType = peridot::ASSET_TYPE_SHADER;
@@ -390,8 +405,9 @@ impl AssetVk {
             p.write(w)?;
         }
 
-        // blending
+        // fsh config
         self.blending.write(w)?;
+        w.write_all(&self.render_order.to_ne_bytes())?;
 
         // input layouts
         VariableULong(self.vertex_inputs.len() as _).write(w)?;
@@ -464,6 +480,15 @@ impl AssetVk {
 
         // blending
         let blending = FragmentShaderBlendingConfiguration::read(r, !is_native_endian)?;
+        let mut render_order = core::mem::MaybeUninit::<i32>::uninit();
+        r.read_exact(unsafe {
+            core::slice::from_raw_parts_mut(render_order.as_mut_ptr().cast(), size_of::<i32>())
+        })?;
+        let render_order = if is_native_endian {
+            unsafe { render_order.assume_init() }
+        } else {
+            unsafe { render_order.assume_init() }.swap_bytes()
+        };
 
         // input layouts
         let vertex_input_count = VariableULong::read(r)?.0 as usize;
@@ -548,6 +573,7 @@ impl AssetVk {
             object_parameters_placement,
             camera_parameters_placement,
             blending,
+            render_order,
         })
     }
 }

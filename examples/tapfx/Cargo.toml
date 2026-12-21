@@ -20,3 +20,5 @@ peridot-command-object = { path = "../../modules/command-object", features = [
 peridot-memory-manager = { path = "../../modules/memory-manager" }
 peridot-runtime-asset-manager = { path = "../../modules/runtime-asset-manager" }
 peridot-shader = { path = "../../modules/shader" }
+peridot-material = { path = "../../modules/material" }
+peridot-stdengine = { path = "../../modules/l2/stdengine" }

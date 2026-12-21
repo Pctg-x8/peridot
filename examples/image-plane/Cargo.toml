@@ -30,5 +30,6 @@ futures-util = "0.3"
 tracing = "0.1"
 peridot-runtime-asset-manager = { path = "../../modules/runtime-asset-manager" }
 peridot-material = { path = "../../modules/material" }
+peridot-stdengine = { path = "../../modules/l2/stdengine" }
 
 log = "0.4"

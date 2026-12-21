@@ -183,6 +183,14 @@ impl<Device: br::Device> CommandBundle<Device> {
     }
 
     #[inline]
+    pub fn nth_transparent_ref<'s>(
+        &'s self,
+        n: usize,
+    ) -> br::VkHandleRef<'s, br::vk::VkCommandBuffer> {
+        unsafe { br::VkHandleRef::dangling(self.buffers[n]) }
+    }
+
+    #[inline]
     pub fn synchronized_nth<'s>(&'s mut self, n: usize) -> br::SynchronizedCommandBuffer<'s, 's> {
         // self.0は必ずself.1から生成されてるのでsafe
         unsafe {

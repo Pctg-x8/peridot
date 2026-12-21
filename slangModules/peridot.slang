@@ -10,9 +10,9 @@ public struct CameraParameters {
 }
 
 [vk::binding(0, 0)]
-public ConstantBuffer<ObjectParameters> objectParameters;
-[vk::binding(1, 0)]
 public ConstantBuffer<CameraParameters> cameraParameters;
+[vk::binding(0, 1)]
+public ConstantBuffer<ObjectParameters> objectParameters;
 
 public struct VertexShaderContext {
   public func objectToClipSpace(float4 inObjectSpace)->float4 {
@@ -22,6 +22,15 @@ public struct VertexShaderContext {
 }
 
 public struct FragmentShaderContext {}
+
+public struct Sprite2D {
+  public Sampler2D texture;
+  public float4 uvst;
+
+  public inline func convertUV(float2 uv01)->float2 {
+    return uv01 * this.uvst.xy + this.uvst.zw;
+  }
+}
 
 public enum BlendFactor {
   SrcAlpha = 0,
@@ -47,6 +56,11 @@ public enum BlendPreset {
   Disabled = 0,
   StraightAlpha = 1,
   PremultipliedAlpha = 2,
+}
+
+public enum RenderOrderBase : int {
+  Opaque = 100,
+  Transparent = 200,
 }
 }
 
@@ -120,4 +134,9 @@ public struct peridot_blending_alpha_forAttribute {
 [__AttributeUsage(_AttributeTargets.Function)]
 public struct peridot_blending_constAttribute {
   float r, g, b, a;
+}
+
+[__AttributeUsage(_AttributeTargets.Function)]
+public struct peridot_render_orderAttribute {
+  int order;
 }
