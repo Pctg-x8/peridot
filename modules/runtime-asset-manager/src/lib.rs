@@ -9,6 +9,9 @@ use peridot_material::{
 };
 use peridot_sprite_atlas::SpriteAsset;
 
+mod prefab;
+pub use self::prefab::*;
+
 pub struct RuntimeAssetManager {
     loaded_assets: HashMap<peridot::AssetID, AssetResourceHandle>,
     asset_resources: Vec<AssetResource>,
@@ -166,6 +169,7 @@ pub enum AssetResource {
     Material(RuntimeMaterial),
     Sprite(RuntimeSprite),
     SpriteAtlas(RuntimeSpriteAtlas),
+    Prefab(RuntimePrefab),
 }
 
 pub trait RuntimeResource {

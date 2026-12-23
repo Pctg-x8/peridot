@@ -12,6 +12,7 @@ peridot-shader = { path = "../../shader" }
 peridot-material = { path = "../../material" }
 peridot-memory-manager = { path = "../../memory-manager" }
 peridot-runtime-asset-manager = { path = "../../runtime-asset-manager" }
+peridot-prefab-base = { path = "../../prefab-base" }
 tracing.workspace = true
 bitflags.workspace = true
 

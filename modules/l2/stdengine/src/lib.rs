@@ -5,7 +5,8 @@ use peridot::{
 };
 use peridot_math::Vector2;
 use peridot_runtime_asset_manager::{
-    AssetResourceType, RuntimeAssetManager, RuntimeResourceSource, TypedAssetResourceHandle,
+    AssetResourceType, RuntimeAssetManager, RuntimePrefab, RuntimePrefabEntity,
+    RuntimeResourceSource, TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::CameraParameters;
 
@@ -17,6 +18,7 @@ pub use crate::{entity::*, gfx::vk::MaterialPropertyBlock};
 // dependent re-exports
 pub use peridot_material::MaterialAsset;
 pub use peridot_mesh::AssetCore as MeshAsset;
+pub use peridot_prefab_base::GeneratedPrefabAsset as PrefabAsset;
 pub use peridot_shader::asset::AssetCore as ShaderAsset;
 
 pub async fn run<'q, NL: NativeLinker>(
@@ -576,6 +578,56 @@ impl Engine {
             identifier,
             e,
             &mut self.gfx.device_memory_manager,
+        )
+    }
+
+    pub fn instantiate_prefab(
+        &mut self,
+        prefab: TypedAssetResourceHandle<RuntimePrefab>,
+    ) -> EntityHandle {
+        fn rec(
+            base: &RuntimePrefabEntity,
+            object_data_storage: &mut ObjectDataStorage,
+            asset_mgr: &RuntimeAssetManager,
+            gfx: &mut crate::gfx::vk::GfxDevice,
+        ) -> EntityHandle {
+            let entity = object_data_storage.create_entity();
+            let tf = object_data_storage.modify_transform(entity);
+            tf.position = base.transform.position;
+            tf.rotation = base.transform.rotation;
+            tf.scale = base.transform.scale;
+            if let Some(ref x) = base.render {
+                *object_data_storage.modify_render_data(entity, asset_mgr) =
+                    Some(EntityRenderData {
+                        mesh: x.mesh,
+                        material: x.material,
+                        material_property_block: MaterialPropertyBlock::new_internal(
+                            x.material,
+                            Default::default(),
+                            asset_mgr,
+                            gfx,
+                        ),
+                        order_override: None,
+                    });
+            }
+
+            for c in base.transform.children.iter() {
+                let child_entity = rec(c, object_data_storage, asset_mgr, gfx);
+                object_data_storage.set_parent(child_entity, entity);
+            }
+
+            entity
+        }
+
+        rec(
+            &self
+                .runtime_asset_manager
+                .get_typed(&prefab)
+                .expect("invalid ref")
+                .root_entity,
+            &mut self.object_storage,
+            &self.runtime_asset_manager,
+            &mut self.gfx,
         )
     }
 
