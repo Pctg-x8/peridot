@@ -35,7 +35,7 @@ members = [
   "base-types",
   "modules/shader",
   "modules/material",
-  "modules/l2/stdengine",
+  "modules/l2/stdengine", "modules/prefab-base",
 ]
 
 [workspace.dependencies]

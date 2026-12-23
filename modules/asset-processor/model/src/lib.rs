@@ -38,6 +38,12 @@ impl Processor {
     ) -> peridot_asset_processing::metadata::Key {
         format!("io.ct2.peridot.asset-processor.model.generated-asset-id.material[{index}]").into()
     }
+
+    pub(self) fn meta_generated_prefab_asset_id_key(
+        index: usize,
+    ) -> peridot_asset_processing::metadata::Key {
+        format!("io.ct2.peridot.asset-processor.model.generated-asset-id.prefab[{index}]").into()
+    }
 }
 impl AssetProcessor for Processor {
     fn can_process(&self, source_path: &Path) -> bool {

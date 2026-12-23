@@ -4,12 +4,20 @@ use std::{
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
 };
 
+use peridot::{
+    LogicalAssetData,
+    math::{One, Quaternion, Vector3, Zero},
+};
 use peridot_material::{
     CullingMode, MaterialAsset, MaterialPropertyBlock, MaterialPropertySlot, PrimitiveOrder,
 };
 use peridot_mesh::{
     Attribute, AttributeData, BufferElementType, Header, IndexStream, IndexType, PrimitiveTopology,
     SIGNATURE, StreamBuffer, VertexStream,
+};
+use peridot_prefab_base::{
+    GeneratedPrefabAsset, GeneratedPrefabEntity, GeneratedPrefabEntityRenderData,
+    GeneratedPrefabEntityTransformData,
 };
 use peridot_tp_gltf as gltf;
 
@@ -39,6 +47,8 @@ pub enum ProcessError {
     TooManyAttributes,
     #[error("too many vertex streams")]
     TooManyVertexStreams,
+    #[error("too many prefabs generated")]
+    TooManyPrefabs,
 }
 
 pub fn process(
@@ -73,7 +83,7 @@ pub fn process(
 
     let buffers = parsed
         .buffers
-        .into_iter()
+        .iter()
         .enumerate()
         .map(|(n, b)| {
             if n == 0 && b.uri.is_none() {
@@ -100,8 +110,9 @@ pub fn process(
         None
     };
 
+    let mut generated_mat_asset_map = HashMap::new();
     if opts.extract_material {
-        for (mat_index, mat) in parsed.materials.into_iter().enumerate() {
+        for (mat_index, mat) in parsed.materials.iter().enumerate() {
             let mat = MaterialAsset {
                 shader: DEFAULT_3D_PBR_SHADER_ASSET_ID,
                 properties: MaterialPropertyBlock {
@@ -122,7 +133,7 @@ pub fn process(
             };
             let mat_asset_id = ctx.acquire_asset_id(
                 metadata,
-                crate::Processor::meta_generated_material_asset_id_key(mat_index).into(),
+                crate::Processor::meta_generated_material_asset_id_key(mat_index),
                 &asset_group_id,
                 peridot::ASSET_TYPE_MATERIAL,
                 mat_index.try_into().expect("too many materials"),
@@ -134,9 +145,12 @@ pub fn process(
                     .truncate(true)
                     .open(ctx.prepare_runtime_asset_output(&mat_asset_id))?,
             )?;
+
+            generated_mat_asset_map.insert(mat_index, mat_asset_id);
         }
     }
 
+    let mut generated_mesh_asset_map = HashMap::new();
     for (mesh_index, x) in parsed.meshes.iter().enumerate() {
         if !x.weights.is_empty() {
             tracing::warn!("TODO: mesh morphing is not supported by the processor");
@@ -435,10 +449,195 @@ pub fn process(
                     }
                 }
             }
+
+            generated_mesh_asset_map.insert((mesh_index, prim_index), asset_id);
         }
     }
 
+    for n in 0..parsed.scenes.len() {
+        let scene_prefab_asset = GeneratedPrefabAsset {
+            root_entity: generate_scene_prefab(
+                &parsed,
+                n,
+                &generated_mat_asset_map,
+                &generated_mesh_asset_map,
+            ),
+        };
+
+        let asset_id = ctx.acquire_asset_id(
+            metadata,
+            crate::Processor::meta_generated_prefab_asset_id_key(n),
+            &asset_group_id,
+            GeneratedPrefabAsset::ASSET_TYPE,
+            n.try_into().map_err(|_| ProcessError::TooManyPrefabs)?,
+        );
+        scene_prefab_asset.write(
+            &mut std::fs::File::options()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(ctx.prepare_runtime_asset_output(&asset_id))?,
+        )?;
+    }
+
     Ok(())
+}
+
+fn generate_scene_prefab(
+    gltf: &peridot_tp_gltf::json::GLTF,
+    scene_index: usize,
+    generated_mat_asset_map: &HashMap<usize, peridot::AssetID>,
+    generated_mesh_asset_map: &HashMap<(usize, usize), peridot::AssetID>,
+) -> GeneratedPrefabEntity {
+    let scene = &gltf.scenes[scene_index];
+
+    GeneratedPrefabEntity {
+        name: scene.name.as_deref().unwrap_or("Unnamed Scene").into(),
+        transform: GeneratedPrefabEntityTransformData {
+            position: Vector3::ZERO,
+            rotation: Quaternion::ONE,
+            scale: Vector3::ONE,
+            children: scene
+                .nodes
+                .iter()
+                .map(|&n| {
+                    generate_node_prefab(gltf, n, generated_mat_asset_map, generated_mesh_asset_map)
+                })
+                .collect(),
+        },
+        render: None,
+    }
+}
+
+fn generate_node_prefab(
+    gltf: &peridot_tp_gltf::json::GLTF,
+    node_index: usize,
+    generated_mat_asset_map: &HashMap<usize, peridot::AssetID>,
+    generated_mesh_asset_map: &HashMap<(usize, usize), peridot::AssetID>,
+) -> GeneratedPrefabEntity {
+    let node = &gltf.nodes[node_index];
+    let mesh = node.mesh.map(|n| &gltf.meshes[n]);
+
+    let children = node
+        .children
+        .iter()
+        .map(|&n| generate_node_prefab(gltf, n, generated_mat_asset_map, generated_mesh_asset_map))
+        .collect::<Vec<_>>();
+    if mesh.is_none_or(|m| m.primitives.len() <= 1) {
+        // single mesh primitive or non-rendering node
+        return GeneratedPrefabEntity {
+            name: node.name.clone().unwrap_or_else(|| "Unnamed Entity".into()),
+            transform: GeneratedPrefabEntityTransformData {
+                position: Vector3(
+                    node.translation[0],
+                    node.translation[1],
+                    node.translation[2],
+                ),
+                rotation: Quaternion(
+                    node.rotation[0],
+                    node.rotation[1],
+                    node.rotation[2],
+                    node.rotation[3],
+                ),
+                scale: Vector3(node.scale[0], node.scale[1], node.scale[2]),
+                children,
+            },
+            render: mesh.and_then(|m| m.primitives.first()).and_then(|(mp)| {
+                let Some(mesh) = generated_mesh_asset_map.get(&(node.mesh.expect("no mesh?"), 0))
+                else {
+                    tracing::warn!("no mesh asset generated");
+                    return None;
+                };
+                let Some(mat) = mp.material else {
+                    tracing::warn!("material not assigned for the mesh primitive");
+                    return None;
+                };
+                let Some(mat) = generated_mat_asset_map.get(&mat) else {
+                    tracing::warn!("no material asset generated");
+                    return None;
+                };
+
+                Some(GeneratedPrefabEntityRenderData {
+                    mesh: mesh.clone(),
+                    material: mat.clone(),
+                })
+            }),
+        };
+    }
+
+    // generate child entity per mesh-primitive
+    let mesh = mesh.expect("no mesh?");
+    let mesh_index = node.mesh.expect("no mesh?");
+    GeneratedPrefabEntity {
+        name: node.name.clone().unwrap_or_else(|| "Unnamed Entity".into()),
+        transform: GeneratedPrefabEntityTransformData {
+            position: Vector3(
+                node.translation[0],
+                node.translation[1],
+                node.translation[2],
+            ),
+            rotation: Quaternion(
+                node.rotation[0],
+                node.rotation[1],
+                node.rotation[2],
+                node.rotation[3],
+            ),
+            scale: Vector3(node.scale[0], node.scale[1], node.scale[2]),
+            children: mesh
+                .primitives
+                .iter()
+                .enumerate()
+                .map(|(mp_index, mp)| GeneratedPrefabEntity {
+                    name: format!(
+                        "{}.{}.{mp_index}",
+                        node.name.as_deref().unwrap_or("Unnamed Entity"),
+                        mesh.name.as_deref().unwrap_or("Unnamed Mesh")
+                    ),
+                    transform: GeneratedPrefabEntityTransformData {
+                        position: Vector3::ZERO,
+                        rotation: Quaternion::ONE,
+                        scale: Vector3::ONE,
+                        children: vec![],
+                    },
+                    render: 'gen_render: {
+                        let Some(mesh) = generated_mesh_asset_map.get(&(mesh_index, mp_index))
+                        else {
+                            tracing::warn!(
+                                mesh_index,
+                                prim_index = mp_index,
+                                "no mesh asset generated"
+                            );
+                            break 'gen_render None;
+                        };
+                        let Some(mat) = mp.material else {
+                            tracing::warn!(
+                                mesh_index,
+                                prim_index = mp_index,
+                                "material not assigned for the mesh primitive"
+                            );
+                            break 'gen_render None;
+                        };
+                        let Some(mat) = generated_mat_asset_map.get(&mat) else {
+                            tracing::warn!(
+                                mesh_index,
+                                prim_index = mp_index,
+                                mat_index = mat,
+                                "no material asset generated"
+                            );
+                            break 'gen_render None;
+                        };
+
+                        Some(GeneratedPrefabEntityRenderData {
+                            mesh: mesh.clone(),
+                            material: mat.clone(),
+                        })
+                    },
+                })
+                .chain(children)
+                .collect(),
+        },
+        render: None,
+    }
 }
 
 fn attribute_try_from_gltf_attr_name(name: &str) -> Option<Attribute> {
@@ -541,7 +740,7 @@ fn buffer_element_type_from_accessor(a: &gltf::json::Accessor) -> BufferElementT
 }
 
 #[derive(Debug)]
-pub enum Buffer {
+pub enum Buffer<'a> {
     Internal { byte_length: usize },
-    External(gltf::json::Buffer),
+    External(&'a gltf::json::Buffer),
 }

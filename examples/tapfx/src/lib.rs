@@ -30,7 +30,7 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
                 design_height: std_engine.final_rt_size().1 as _,
             },
             depth_range: (0.1f32..10.0f32).into(),
-            output_size: std_engine.final_rt_size(),
+            output_size: peridot_stdengine::CameraOutputSize::Custom(std_engine.final_rt_size()),
             depth_stencil: CameraDepthStencilBufferRequirement::empty(),
             order: 0,
         },

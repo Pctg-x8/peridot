@@ -1,5 +1,7 @@
-use bedrock::{self as br};
-use peridot_stdengine::{CameraData, Engine as StdEngine, EntityRenderData, MaterialPropertyBlock, CameraDepthStencilBufferRequirement};
+use peridot::math::{Quaternion, Vector3};
+use peridot_stdengine::{
+    CameraData, CameraDepthStencilBufferRequirement, Engine as StdEngine, PrefabAsset,
+};
 
 pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e, NL>) {
     let mut std_engine = StdEngine::new(e);
@@ -11,7 +13,7 @@ pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e
                 fov: 60.0f32.to_radians(),
             },
             depth_range: (0.1f32..100.0f32).into(),
-            output_size: std_engine.final_rt_size(),
+            output_size: peridot_stdengine::CameraOutputSize::FinalRenderTarget,
             depth_stencil: CameraDepthStencilBufferRequirement::DEPTH,
             order: 0,
         },
@@ -25,29 +27,20 @@ pub async fn game_main<'e, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'e
             .look_at(peridot::math::Vector3(0.0, 0.0, 0.0), None);
     }
 
-    let mesh = std_engine
-        .load_asset::<peridot_stdengine::MeshAsset>("test", e)
-        .expect("asset.load")
-        .expect("asset.missing");
-    let mat = std_engine
-        .load_asset::<peridot_stdengine::MaterialAsset>("test", e)
-        .expect("asset.mat.load")
-        .expect("asset.mat.missing");
+    let prefab = std_engine
+        .load_asset::<PrefabAsset>("test", e)
+        .expect("invalid prefab asset")
+        .expect("no prefab asset");
+    let object = std_engine.instantiate_prefab(prefab);
 
-    let object = std_engine.create_entity();
-    object.set_render_data(
-        EntityRenderData {
-            mesh,
-            material: mat,
-            material_property_block: MaterialPropertyBlock::new(
-                &mut std_engine,
-                mat,
-                Default::default(),
-            ),
-            order_override: None,
-        },
-        &mut std_engine,
-    );
-
-    peridot_stdengine::run(&mut std_engine, e, |_std_engine, _e, _fd| {}).await;
+    peridot_stdengine::run(&mut std_engine, e, |std_engine, _e, fd| {
+        object.modify_transform(std_engine).rotation *= Quaternion::new(
+            (30.0f32 * fd.delta_time.as_secs_f32()).to_radians(),
+            Vector3::up(),
+        ) * Quaternion::new(
+            (12.0f32 * fd.delta_time.as_secs_f32()).to_radians(),
+            Vector3::left(),
+        );
+    })
+    .await;
 }

@@ -12,7 +12,7 @@ use peridot_runtime_asset_manager::{
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 
-use crate::{Engine, MaterialPropertyBlock};
+use crate::{Engine, FinalRenderTarget, MaterialPropertyBlock};
 
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -21,6 +21,11 @@ impl EntityHandle {
     #[inline(always)]
     pub fn modify_transform<'a>(&self, e: &'a mut Engine) -> &'a mut TransformData {
         e.object_storage.modify_transform(*self)
+    }
+
+    #[inline(always)]
+    pub fn set_parent(&self, parent: EntityHandle, e: &mut Engine) {
+        e.object_storage.set_parent(*self, parent)
     }
 
     #[inline(always)]
@@ -107,6 +112,7 @@ pub struct TransformHandle(NonZeroUsize);
 pub struct TransformData {
     bound_entity: EntityHandle,
     parent: Option<TransformHandle>,
+    children: HashSet<TransformHandle>,
     pub position: Vector3F32,
     pub rotation: QuaternionF32,
     pub scale: Vector3F32,
@@ -115,6 +121,10 @@ impl TransformData {
     pub fn build_matrix(&self) -> Matrix4F32 {
         Matrix4::trs(self.position, self.rotation, self.scale)
     }
+}
+
+struct TransformInternalData {
+    cached_matrix: Option<Matrix4F32>,
 }
 
 pub struct EntityRenderData {
@@ -131,9 +141,14 @@ pub struct CameraHandle(pub(crate) NonZeroUsize);
 pub struct CameraData {
     pub projection_method: ProjectionMethod,
     pub depth_range: core::range::Range<f32>,
-    pub output_size: Vector2<u32>,
+    pub output_size: CameraOutputSize,
     pub depth_stencil: CameraDepthStencilBufferRequirement,
     pub order: i32,
+}
+
+pub enum CameraOutputSize {
+    FinalRenderTarget,
+    Custom(Vector2<u32>),
 }
 
 pub(crate) struct CameraActiveDepthBufferData {
@@ -165,6 +180,7 @@ bitflags! {
 pub struct ObjectDataStorage {
     pub(crate) entities: Vec<EntityData>,
     transforms: Vec<TransformData>,
+    transform_internals: Vec<TransformInternalData>,
     dirty_transform_handles: HashSet<TransformHandle>,
     cameras: Vec<CameraData>,
     pub(crate) camera_internals: Vec<CameraInternalData>,
@@ -180,6 +196,7 @@ impl ObjectDataStorage {
         Self {
             entities: Vec::with_capacity(1024),
             transforms: Vec::with_capacity(1024),
+            transform_internals: Vec::with_capacity(1024),
             dirty_transform_handles: HashSet::new(),
             cameras: Vec::with_capacity(8),
             camera_internals: Vec::with_capacity(8),
@@ -200,9 +217,13 @@ impl ObjectDataStorage {
         self.transforms.push(TransformData {
             bound_entity: entity_handle,
             parent: None,
+            children: HashSet::new(),
             position: Vector3::ZERO,
             rotation: Quaternion::ONE,
             scale: Vector3::ONE,
+        });
+        self.transform_internals.push(TransformInternalData {
+            cached_matrix: None,
         });
         self.entities.push(EntityData {
             graphic_device_uniform_offset: None,
@@ -224,8 +245,46 @@ impl ObjectDataStorage {
     pub fn modify_transform(&mut self, entity: EntityHandle) -> &mut TransformData {
         let t = self.entities[entity.0.get() - 1].transform;
 
-        self.dirty_transform_handles.insert(t);
+        self.dirtify_transform_recursive(t);
+        self.transform_internals[t.0.get() - 1].cached_matrix = None;
         &mut self.transforms[t.0.get() - 1]
+    }
+
+    pub fn set_parent(&mut self, child: EntityHandle, parent: EntityHandle) {
+        let parent_transform = self.entities[parent.0.get() - 1].transform;
+        let child_transform = self.entities[child.0.get() - 1].transform;
+
+        let old_parent_transform = self.transforms[child_transform.0.get() - 1]
+            .parent
+            .replace(parent_transform);
+        if let Some(t) = old_parent_transform {
+            self.transforms[t.0.get() - 1]
+                .children
+                .remove(&child_transform);
+        }
+        self.transforms[parent_transform.0.get() - 1]
+            .children
+            .insert(child_transform);
+
+        self.dirtify_transform_recursive(child_transform);
+    }
+
+    fn dirtify_transform_recursive(&mut self, target: TransformHandle) {
+        let mut next_work = vec![target];
+        let mut backbuffer = Vec::new();
+        while !next_work.is_empty() {
+            for n in next_work.drain(..) {
+                if !self.dirty_transform_handles.insert(n) {
+                    // already dirty
+                    continue;
+                }
+
+                self.transform_internals[n.0.get() - 1].cached_matrix = None;
+                backbuffer.extend(self.transforms[n.0.get() - 1].children.iter().copied());
+            }
+
+            core::mem::swap(&mut next_work, &mut backbuffer);
+        }
     }
 
     pub fn get_render_data(&self, entity: EntityHandle) -> &Option<EntityRenderData> {
@@ -311,6 +370,8 @@ impl ObjectDataStorage {
         &mut self,
         gfx: &mut crate::gfx::vk::GfxDevice,
         asset_mgr: &RuntimeAssetManager,
+        final_rt: &FinalRenderTarget,
+        final_rt_size_changed: bool,
     ) -> SyncGraphicDeviceData {
         let mut extreq = SyncGraphicDeviceData {
             object_uniform_copies: Vec::new(),
@@ -320,29 +381,81 @@ impl ObjectDataStorage {
             invalidate_render_commands: false,
         };
 
-        // TODO: 親子関係を洗い出して、親から処理する必要がある
-        for t in self.dirty_transform_handles.drain() {
-            let transform = &self.transforms[t.0.get() - 1];
-
-            if let Some(h) = self.entities[transform.bound_entity.0.get() - 1].camera {
-                // update camera data(transform changed)
-                self.dirty_camera_handles
-                    .entry(h)
-                    .or_insert(Some(self.cameras[h.0.get() - 1].order));
+        // update transform
+        let mut process_stack = Vec::new();
+        while let Some(&target) = self.dirty_transform_handles.iter().next() {
+            let mut lookup_current = target;
+            let computed_base_transform;
+            loop {
+                match self.transform_internals[lookup_current.0.get() - 1].cached_matrix {
+                    Some(_) => {
+                        // computed
+                        computed_base_transform = Some(lookup_current);
+                        break;
+                    }
+                    None => {
+                        process_stack.push(lookup_current);
+                        match self.transforms[lookup_current.0.get() - 1].parent {
+                            None => {
+                                // recompute from root
+                                computed_base_transform = None;
+                                break;
+                            }
+                            Some(p) => {
+                                lookup_current = p;
+                            }
+                        }
+                    }
+                }
             }
 
-            if let Some(_) = self.entities[transform.bound_entity.0.get() - 1].render_data {
-                let uniform_offset = *self.entities[transform.bound_entity.0.get() - 1]
-                    .graphic_device_uniform_offset
-                    .get_or_insert_with(|| gfx.object_uniform_buffer.allocate());
-                let staging_offset = gfx.staging_scratch_buffer.push_data(ObjectParameters {
-                    transform_matrix: transform.build_matrix(),
-                });
-                extreq.object_uniform_copies.push((
-                    uniform_offset,
-                    staging_offset,
-                    size_of::<ObjectParameters>(),
-                ));
+            let mut parent_matrix = match computed_base_transform {
+                None => Matrix4::ONE,
+                Some(t) => self.transform_internals[t.0.get() - 1]
+                    .cached_matrix
+                    .as_ref()
+                    .expect("unreachable")
+                    .clone(),
+            };
+            while let Some(t) = process_stack.pop() {
+                parent_matrix = parent_matrix * self.transforms[t.0.get() - 1].build_matrix();
+                self.transform_internals[t.0.get() - 1].cached_matrix = Some(parent_matrix.clone());
+                let transform = &self.transforms[t.0.get() - 1];
+
+                if let Some(h) = self.entities[transform.bound_entity.0.get() - 1].camera {
+                    // update camera data(transform changed)
+                    self.dirty_camera_handles
+                        .entry(h)
+                        .or_insert(Some(self.cameras[h.0.get() - 1].order));
+                }
+
+                if let Some(_) = self.entities[transform.bound_entity.0.get() - 1].render_data {
+                    let uniform_offset = *self.entities[transform.bound_entity.0.get() - 1]
+                        .graphic_device_uniform_offset
+                        .get_or_insert_with(|| gfx.object_uniform_buffer.allocate());
+                    let staging_offset = gfx.staging_scratch_buffer.push_data(ObjectParameters {
+                        transform_matrix: parent_matrix.clone(),
+                    });
+                    extreq.object_uniform_copies.push((
+                        uniform_offset,
+                        staging_offset,
+                        size_of::<ObjectParameters>(),
+                    ));
+                }
+
+                self.dirty_transform_handles.remove(&t);
+            }
+        }
+
+        if final_rt_size_changed {
+            // all FinalRenderTarget output cameras are dirty
+            for (n, c) in self.cameras.iter().enumerate() {
+                if matches!(c.output_size, CameraOutputSize::FinalRenderTarget) {
+                    // 既に登録されてるものはそのままにする
+                    self.dirty_camera_handles
+                        .entry(CameraHandle(unsafe { NonZeroUsize::new_unchecked(n + 1) }))
+                        .or_insert_with(|| Some(c.order));
+                }
             }
         }
 
@@ -356,6 +469,11 @@ impl ObjectDataStorage {
                 .get()
                 - 1];
 
+            let actual_output_size = match camera.output_size {
+                CameraOutputSize::FinalRenderTarget => final_rt.size(),
+                CameraOutputSize::Custom(x) => x,
+            };
+
             let uniform_offset = *camera_internal
                 .graphic_device_data_slot_index
                 .get_or_insert_with(|| gfx.camera_param_buffer.alloc());
@@ -366,7 +484,7 @@ impl ObjectDataStorage {
                     position: transform.position,
                     rotation: transform.rotation,
                 }
-                .view_projection_matrix(camera.output_size.0 as f32 / camera.output_size.1 as f32),
+                .view_projection_matrix(actual_output_size.0 as f32 / actual_output_size.1 as f32),
             });
             extreq
                 .camera_uniform_copies
@@ -437,7 +555,7 @@ impl ObjectDataStorage {
                             .allocate_device_local_image(
                                 &gfx.base,
                                 br::ImageCreateInfo::new(
-                                    br::Extent2D::from(camera.output_size),
+                                    br::Extent2D::from(actual_output_size),
                                     df,
                                 )
                                 .set_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
@@ -451,7 +569,7 @@ impl ObjectDataStorage {
                             )
                             .create()
                             .expect("camera.depth_buffer.view.create"),
-                            size: camera.output_size,
+                            size: actual_output_size,
                             format: df,
                         });
                     }
@@ -462,14 +580,14 @@ impl ObjectDataStorage {
                         camera_internal.depth_buffer = None;
                     }
                     Some(df2) => {
-                        if df2 != x.format || camera.output_size != x.size {
+                        if df2 != x.format || actual_output_size != x.size {
                             // recreate
                             let b = gfx
                                 .device_memory_manager
                                 .allocate_device_local_image(
                                     &gfx.base,
                                     br::ImageCreateInfo::new(
-                                        br::Extent2D::from(camera.output_size),
+                                        br::Extent2D::from(actual_output_size),
                                         df2,
                                     )
                                     .set_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
@@ -487,7 +605,7 @@ impl ObjectDataStorage {
                                 )
                                 .create()
                                 .expect("camera.depth_buffer.view.create"),
-                                size: camera.output_size,
+                                size: actual_output_size,
                                 format: df2,
                             });
                         }

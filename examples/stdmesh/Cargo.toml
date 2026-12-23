@@ -6,7 +6,8 @@ edition = "2024"
 [dependencies]
 peridot = { path = "../../base", features = ["mt"] }
 bedrock = { git = "https://github.com/Pctg-x8/bedrock", branch = "peridot", features = [
-    "Implements",
-    "Presentation",
+  "Implements",
+  "Presentation",
 ] }
 peridot-stdengine = { path = "../../modules/l2/stdengine" }
+peridot-prefab-base = { path = "../../modules/prefab-base" }

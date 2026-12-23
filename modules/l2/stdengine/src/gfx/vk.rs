@@ -17,7 +17,7 @@ use peridot_shader::{
     engine_params::{CameraParameters, ObjectParameters},
 };
 
-use crate::{Engine, entity::CameraData};
+use crate::{CameraOutputSize, Engine, FinalRenderTarget, entity::CameraData};
 
 pub struct GfxDevice {
     pub base: VulkanGfx,
@@ -159,13 +159,25 @@ impl MaterialPropertyBlock {
         source_mat: TypedAssetResourceHandle<RuntimeMaterial>,
         initial_overrides: HashMap<String, MaterialPropertySlot<AssetResourceHandle>>,
     ) -> Self {
+        Self::new_internal(
+            source_mat,
+            initial_overrides,
+            &e.runtime_asset_manager,
+            &mut e.gfx,
+        )
+    }
+
+    pub(crate) fn new_internal(
+        source_mat: TypedAssetResourceHandle<RuntimeMaterial>,
+        initial_overrides: HashMap<String, MaterialPropertySlot<AssetResourceHandle>>,
+        runtime_asset_manager: &RuntimeAssetManager,
+        gfx: &mut GfxDevice,
+    ) -> Self {
         let source_mat_handle = source_mat;
-        let source_mat = e
-            .runtime_asset_manager
+        let source_mat = runtime_asset_manager
             .get_typed(&source_mat)
             .expect("invalid mat ref");
-        let source_shader = e
-            .runtime_asset_manager
+        let source_shader = runtime_asset_manager
             .get_typed(&source_mat.shader)
             .expect("invalid shader ref");
 
@@ -173,18 +185,16 @@ impl MaterialPropertyBlock {
             .material_vk_descriptor_slots_per_set
             .iter()
             .map(|bindings| {
-                let dest_storage = e
-                    .gfx
+                let dest_storage = gfx
                     .material_descriptor_storage
-                    .query_pool(bindings.clone(), &e.gfx.base);
-                dest_storage.alloc(&e.gfx.base)
+                    .query_pool(bindings.clone(), &gfx.base);
+                dest_storage.alloc(&gfx.base)
             })
             .collect::<Vec<_>>();
-        let uniform_buffer = e
-            .gfx
+        let uniform_buffer = gfx
             .device_memory_manager
             .allocate_device_local_buffer(
-                &e.gfx.base,
+                &gfx.base,
                 br::BufferCreateInfo::new(
                     source_shader.material_uniform_buffer_size,
                     br::BufferUsage::UNIFORM_BUFFER | br::BufferUsage::TRANSFER_DEST,
@@ -200,7 +210,7 @@ impl MaterialPropertyBlock {
             0,
             &mut descriptor_writes,
         );
-        e.gfx.base.update_descriptor_sets(&descriptor_writes, &[]);
+        gfx.base.update_descriptor_sets(&descriptor_writes, &[]);
 
         // dirty all properties
         let target_keys = initial_overrides
@@ -234,7 +244,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             mat_prop_name.clone(),
                             (
-                                e.gfx.staging_scratch_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [descriptor]
                                     .start
@@ -268,7 +278,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             mat_prop_name.clone(),
                             (
-                                e.gfx.staging_scratch_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [descriptor]
                                     .start
@@ -302,7 +312,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             mat_prop_name.clone(),
                             (
-                                e.gfx.staging_scratch_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [descriptor]
                                     .start
@@ -336,7 +346,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             mat_prop_name.clone(),
                             (
-                                e.gfx.staging_scratch_buffer.push_data(v),
+                                gfx.staging_scratch_buffer.push_data(v),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [descriptor]
                                     .start
@@ -371,7 +381,7 @@ impl MaterialPropertyBlock {
                         dirty_uniform_property_staging_offset.insert(
                             mat_prop_name.clone(),
                             (
-                                e.gfx.staging_scratch_buffer.push_data(v.clone()),
+                                gfx.staging_scratch_buffer.push_data(v.clone()),
                                 source_shader.material_uniform_buffer_range_by_descriptor
                                     [descriptor]
                                     .start
@@ -402,7 +412,7 @@ impl MaterialPropertyBlock {
                         dirty_tex2d_property_write_batch_offset.insert(
                             mat_prop_name.clone(),
                             (
-                                e.gfx.descriptor_update_batcher.queue_write(),
+                                gfx.descriptor_update_batcher.queue_write(),
                                 descriptor.set
                                     - source_shader.material_vk_descriptor_set_first_index,
                                 descriptor.binding,
@@ -418,12 +428,11 @@ impl MaterialPropertyBlock {
                 },
                 MaterialPropertySlot::Sprite2D(r) => {
                     // texture, uvstの2つを指定する
-                    let sprite_ref = e
-                        .runtime_asset_manager
+                    let sprite_ref = runtime_asset_manager
                         .get_of::<RuntimeSprite>(&r)
                         .expect("invalid sprite ref");
                     let uvst = sprite_ref.uvst(
-                        e.runtime_asset_manager
+                        runtime_asset_manager
                             .get_typed(&sprite_ref.dep_atlas)
                             .expect("invalid sprite atlas ref"),
                     );
@@ -448,7 +457,7 @@ impl MaterialPropertyBlock {
                             dirty_tex2d_property_write_batch_offset.insert(
                                 mat_prop_name.clone(),
                                 (
-                                    e.gfx.descriptor_update_batcher.queue_write(),
+                                    gfx.descriptor_update_batcher.queue_write(),
                                     descriptor.set
                                         - source_shader.material_vk_descriptor_set_first_index,
                                     descriptor.binding,
@@ -482,7 +491,7 @@ impl MaterialPropertyBlock {
                             dirty_uniform_property_staging_offset.insert(
                                 mat_prop_name.clone(),
                                 (
-                                    e.gfx.staging_scratch_buffer.push_data(uvst),
+                                    gfx.staging_scratch_buffer.push_data(uvst),
                                     source_shader.material_uniform_buffer_range_by_descriptor
                                         [descriptor]
                                         .start
@@ -1183,6 +1192,7 @@ impl VulkanGfxGraphicsPipelineStore {
          ),
         material_descriptor_storage: &mut MaterialDescriptorStorage,
         shader_pipeline_layout_storage: &mut PipelineLayoutStorage,
+        final_rt: &FinalRenderTarget,
     ) -> &br::PipelineObject<VulkanGfx> {
         let shader = asset_mgr
             .get_typed(&material)
@@ -1258,6 +1268,10 @@ impl VulkanGfxGraphicsPipelineStore {
                         )
                     })
             });
+        let output_size = match camera.output_size {
+            CameraOutputSize::FinalRenderTarget => final_rt.size(),
+            CameraOutputSize::Custom(x) => x,
+        };
 
         match self.objects.entry(VulkanGfxGraphicsPipelineIdentifier {
             shader,
@@ -1269,8 +1283,8 @@ impl VulkanGfxGraphicsPipelineStore {
         }) {
             hash_map::Entry::Occupied(e) => {
                 let sink = e.into_mut();
-                if sink.bound_rt_size.width == camera.output_size.0
-                    && sink.bound_rt_size.height == camera.output_size.1
+                if sink.bound_rt_size.width == output_size.0
+                    && sink.bound_rt_size.height == output_size.1
                 {
                     // same size
                     return &sink.object;
@@ -1294,7 +1308,7 @@ impl VulkanGfxGraphicsPipelineStore {
                 let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
                 let pipeline_input_assembly_state = mesh.vk_pipeline_input_assembly_state();
 
-                let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
+                let sc = [br::Extent2D::from(output_size).into_rect(br::Offset2D::ZERO)];
                 let vp = [sc[0].make_viewport(0.0..1.0)];
                 let attachment_color_blend_states = (0..pass.0.rt_count_per_subpass
                     [pass.1 as usize])
@@ -1331,7 +1345,7 @@ impl VulkanGfxGraphicsPipelineStore {
 
                 *sink = VulkanGfxCachedGraphicsPipelineData {
                     object: gp.clone_parent(),
-                    bound_rt_size: br::Extent2D::from(camera.output_size),
+                    bound_rt_size: br::Extent2D::from(output_size),
                 };
                 &sink.object
             }
@@ -1354,7 +1368,7 @@ impl VulkanGfxGraphicsPipelineStore {
                 let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
                 let pipeline_input_assembly_state = mesh.vk_pipeline_input_assembly_state();
 
-                let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
+                let sc = [br::Extent2D::from(output_size).into_rect(br::Offset2D::ZERO)];
                 let vp = [sc[0].make_viewport(0.0..1.0)];
                 let attachment_color_blend_states = (0..pass.0.rt_count_per_subpass
                     [pass.1 as usize])
@@ -1391,7 +1405,7 @@ impl VulkanGfxGraphicsPipelineStore {
 
                 &e.insert(VulkanGfxCachedGraphicsPipelineData {
                     object: gp.clone_parent(),
-                    bound_rt_size: br::Extent2D::from(camera.output_size),
+                    bound_rt_size: br::Extent2D::from(output_size),
                 })
                 .object
             }

@@ -58,16 +58,16 @@ pub fn mkioslicem<'a, T>(sink: &'a mut MaybeUninit<T>) -> IoSliceMut<'a> {
 /// preserving native byte order
 #[macro_export]
 macro_rules! mkioslicem_field {
-    ($sink: expr, $ty: ty, $field: tt) => {{
+    ($sink: expr, $ty: ty, $($field: tt)+) => {{
         #[allow(invalid_value)]
         let size: usize =
-            unsafe { core::mem::size_of_val(&core::mem::transmute::<usize, &$ty>(0).$field) };
+            unsafe { core::mem::size_of_val(&core::mem::transmute::<usize, &$ty>(0).$($field)+) };
 
         std::io::IoSliceMut::new(unsafe {
             core::slice::from_raw_parts_mut(
                 $sink
                     .as_mut_ptr()
-                    .byte_add(core::mem::offset_of!($ty, $field))
+                    .byte_add(core::mem::offset_of!($ty, $($field)+))
                     .cast(),
                 size,
             )
