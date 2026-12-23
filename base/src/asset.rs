@@ -37,6 +37,8 @@ pub const ASSET_TYPE_MESH: AssetType = 1;
 pub const ASSET_TYPE_SHADER: AssetType = 2;
 /// マテリアル(レンダリングパラメータセット)
 pub const ASSET_TYPE_MATERIAL: AssetType = 3;
+/// ベースPrefab(共通して定義するEntity構造のアセット形態)
+pub const ASSET_TYPE_PREFAB_BASE: AssetType = 4;
 /// 2D画像
 pub const ASSET_TYPE_IMAGE2D: AssetType = 10;
 /// Sprite単体

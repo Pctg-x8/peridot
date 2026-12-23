@@ -23,6 +23,11 @@ impl EntityHandle {
         e.object_storage.modify_transform(*self)
     }
 
+    pub fn set_parent(&self, parent: EntityHandle, e: &mut Engine) {
+        let parent_transform = e.object_storage.entities[parent.0.get() - 1].transform;
+        e.object_storage.modify_transform(*self).parent = Some(parent_transform);
+    }
+
     #[inline(always)]
     pub fn set_render_data(&self, data: EntityRenderData, e: &mut Engine) {
         *e.object_storage

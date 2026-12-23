@@ -34,7 +34,7 @@ impl RuntimeAssetManager {
         self.load_by_id::<T>(&asset_id, engine, mm)
     }
 
-    fn load_by_id<T: AssetResourceType>(
+    pub fn load_by_id<T: AssetResourceType>(
         &mut self,
         id: &peridot::AssetID,
         engine: &mut peridot::Engine<impl peridot::NativeLinker>,

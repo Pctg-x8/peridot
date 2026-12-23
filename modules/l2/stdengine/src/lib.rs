@@ -1,7 +1,7 @@
 use bedrock::{self as br, Device, RenderPass, VkHandle};
 use peridot::{
-    CBSubmissionType, CommandBundle, Engine as BaseEngine, Event, FrameData, LogicalAssetData,
-    NativeLinker, SubmissionBatchBuilder, VulkanGfx,
+    AssetID, CBSubmissionType, CommandBundle, Engine as BaseEngine, Event, FrameData,
+    LogicalAssetData, NativeLinker, SubmissionBatchBuilder, VulkanGfx,
 };
 use peridot_math::Vector2;
 use peridot_runtime_asset_manager::{
@@ -561,6 +561,22 @@ impl Engine {
     {
         self.runtime_asset_manager
             .load::<Asset>(identifier, e, &mut self.gfx.device_memory_manager)
+    }
+
+    #[inline(always)]
+    pub fn load_asset_by_id<Asset>(
+        &mut self,
+        identifier: &AssetID,
+        e: &mut BaseEngine<impl NativeLinker>,
+    ) -> Result<Option<TypedAssetResourceHandle<Asset::RuntimeResourceType>>, Asset::Error>
+    where
+        Asset: AssetResourceType + LogicalAssetData,
+    {
+        self.runtime_asset_manager.load_by_id::<Asset>(
+            identifier,
+            e,
+            &mut self.gfx.device_memory_manager,
+        )
     }
 
     #[inline(always)]
