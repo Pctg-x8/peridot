@@ -12,7 +12,7 @@ use peridot_runtime_asset_manager::{
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 
-use crate::{Engine, MaterialPropertyBlock};
+use crate::{Engine, FinalRenderTarget, MaterialPropertyBlock};
 
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -141,9 +141,14 @@ pub struct CameraHandle(pub(crate) NonZeroUsize);
 pub struct CameraData {
     pub projection_method: ProjectionMethod,
     pub depth_range: core::range::Range<f32>,
-    pub output_size: Vector2<u32>,
+    pub output_size: CameraOutputSize,
     pub depth_stencil: CameraDepthStencilBufferRequirement,
     pub order: i32,
+}
+
+pub enum CameraOutputSize {
+    FinalRenderTarget,
+    Custom(Vector2<u32>),
 }
 
 pub(crate) struct CameraActiveDepthBufferData {
@@ -282,8 +287,6 @@ impl ObjectDataStorage {
         }
     }
 
-    fn compute_transform_matrix(&mut self, target: TransformHandle) {}
-
     pub fn get_render_data(&self, entity: EntityHandle) -> &Option<EntityRenderData> {
         &self.entities[entity.0.get() - 1].render_data
     }
@@ -367,6 +370,8 @@ impl ObjectDataStorage {
         &mut self,
         gfx: &mut crate::gfx::vk::GfxDevice,
         asset_mgr: &RuntimeAssetManager,
+        final_rt: &FinalRenderTarget,
+        final_rt_size_changed: bool,
     ) -> SyncGraphicDeviceData {
         let mut extreq = SyncGraphicDeviceData {
             object_uniform_copies: Vec::new(),
@@ -442,6 +447,18 @@ impl ObjectDataStorage {
             }
         }
 
+        if final_rt_size_changed {
+            // all FinalRenderTarget output cameras are dirty
+            for (n, c) in self.cameras.iter().enumerate() {
+                if matches!(c.output_size, CameraOutputSize::FinalRenderTarget) {
+                    // 既に登録されてるものはそのままにする
+                    self.dirty_camera_handles
+                        .entry(CameraHandle(unsafe { NonZeroUsize::new_unchecked(n + 1) }))
+                        .or_insert_with(|| Some(c.order));
+                }
+            }
+        }
+
         for (c, before_order) in self.dirty_camera_handles.drain() {
             let camera = &mut self.cameras[c.0.get() - 1];
             let camera_internal = &mut self.camera_internals[c.0.get() - 1];
@@ -451,6 +468,11 @@ impl ObjectDataStorage {
                 .0
                 .get()
                 - 1];
+
+            let actual_output_size = match camera.output_size {
+                CameraOutputSize::FinalRenderTarget => final_rt.size(),
+                CameraOutputSize::Custom(x) => x,
+            };
 
             let uniform_offset = *camera_internal
                 .graphic_device_data_slot_index
@@ -462,7 +484,7 @@ impl ObjectDataStorage {
                     position: transform.position,
                     rotation: transform.rotation,
                 }
-                .view_projection_matrix(camera.output_size.0 as f32 / camera.output_size.1 as f32),
+                .view_projection_matrix(actual_output_size.0 as f32 / actual_output_size.1 as f32),
             });
             extreq
                 .camera_uniform_copies
@@ -533,7 +555,7 @@ impl ObjectDataStorage {
                             .allocate_device_local_image(
                                 &gfx.base,
                                 br::ImageCreateInfo::new(
-                                    br::Extent2D::from(camera.output_size),
+                                    br::Extent2D::from(actual_output_size),
                                     df,
                                 )
                                 .set_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
@@ -547,7 +569,7 @@ impl ObjectDataStorage {
                             )
                             .create()
                             .expect("camera.depth_buffer.view.create"),
-                            size: camera.output_size,
+                            size: actual_output_size,
                             format: df,
                         });
                     }
@@ -558,14 +580,14 @@ impl ObjectDataStorage {
                         camera_internal.depth_buffer = None;
                     }
                     Some(df2) => {
-                        if df2 != x.format || camera.output_size != x.size {
+                        if df2 != x.format || actual_output_size != x.size {
                             // recreate
                             let b = gfx
                                 .device_memory_manager
                                 .allocate_device_local_image(
                                     &gfx.base,
                                     br::ImageCreateInfo::new(
-                                        br::Extent2D::from(camera.output_size),
+                                        br::Extent2D::from(actual_output_size),
                                         df2,
                                     )
                                     .set_usage(br::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
@@ -583,7 +605,7 @@ impl ObjectDataStorage {
                                 )
                                 .create()
                                 .expect("camera.depth_buffer.view.create"),
-                                size: camera.output_size,
+                                size: actual_output_size,
                                 format: df2,
                             });
                         }

@@ -17,7 +17,7 @@ use peridot_shader::{
     engine_params::{CameraParameters, ObjectParameters},
 };
 
-use crate::{Engine, entity::CameraData};
+use crate::{CameraOutputSize, Engine, FinalRenderTarget, entity::CameraData};
 
 pub struct GfxDevice {
     pub base: VulkanGfx,
@@ -1192,6 +1192,7 @@ impl VulkanGfxGraphicsPipelineStore {
          ),
         material_descriptor_storage: &mut MaterialDescriptorStorage,
         shader_pipeline_layout_storage: &mut PipelineLayoutStorage,
+        final_rt: &FinalRenderTarget,
     ) -> &br::PipelineObject<VulkanGfx> {
         let shader = asset_mgr
             .get_typed(&material)
@@ -1267,6 +1268,10 @@ impl VulkanGfxGraphicsPipelineStore {
                         )
                     })
             });
+        let output_size = match camera.output_size {
+            CameraOutputSize::FinalRenderTarget => final_rt.size(),
+            CameraOutputSize::Custom(x) => x,
+        };
 
         match self.objects.entry(VulkanGfxGraphicsPipelineIdentifier {
             shader,
@@ -1278,8 +1283,8 @@ impl VulkanGfxGraphicsPipelineStore {
         }) {
             hash_map::Entry::Occupied(e) => {
                 let sink = e.into_mut();
-                if sink.bound_rt_size.width == camera.output_size.0
-                    && sink.bound_rt_size.height == camera.output_size.1
+                if sink.bound_rt_size.width == output_size.0
+                    && sink.bound_rt_size.height == output_size.1
                 {
                     // same size
                     return &sink.object;
@@ -1303,7 +1308,7 @@ impl VulkanGfxGraphicsPipelineStore {
                 let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
                 let pipeline_input_assembly_state = mesh.vk_pipeline_input_assembly_state();
 
-                let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
+                let sc = [br::Extent2D::from(output_size).into_rect(br::Offset2D::ZERO)];
                 let vp = [sc[0].make_viewport(0.0..1.0)];
                 let attachment_color_blend_states = (0..pass.0.rt_count_per_subpass
                     [pass.1 as usize])
@@ -1340,7 +1345,7 @@ impl VulkanGfxGraphicsPipelineStore {
 
                 *sink = VulkanGfxCachedGraphicsPipelineData {
                     object: gp.clone_parent(),
-                    bound_rt_size: br::Extent2D::from(camera.output_size),
+                    bound_rt_size: br::Extent2D::from(output_size),
                 };
                 &sink.object
             }
@@ -1363,7 +1368,7 @@ impl VulkanGfxGraphicsPipelineStore {
                 let pipeline_vertex_input_state = pipeline_vertex_input_state.build_state();
                 let pipeline_input_assembly_state = mesh.vk_pipeline_input_assembly_state();
 
-                let sc = [br::Extent2D::from(camera.output_size).into_rect(br::Offset2D::ZERO)];
+                let sc = [br::Extent2D::from(output_size).into_rect(br::Offset2D::ZERO)];
                 let vp = [sc[0].make_viewport(0.0..1.0)];
                 let attachment_color_blend_states = (0..pass.0.rt_count_per_subpass
                     [pass.1 as usize])
@@ -1400,7 +1405,7 @@ impl VulkanGfxGraphicsPipelineStore {
 
                 &e.insert(VulkanGfxCachedGraphicsPipelineData {
                     object: gp.clone_parent(),
-                    bound_rt_size: br::Extent2D::from(camera.output_size),
+                    bound_rt_size: br::Extent2D::from(output_size),
                 })
                 .object
             }

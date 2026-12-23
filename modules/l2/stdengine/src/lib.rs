@@ -35,9 +35,12 @@ pub async fn run<'q, NL: NativeLinker>(
         match e.next_event().await {
             Event::Shutdown => break,
             Event::NextFrame => {
-                if let Some(new_size) = resize_pending.take() {
+                let final_rt_resized = if let Some(new_size) = resize_pending.take() {
                     perform_resize(new_size, std_engine, e);
-                }
+                    true
+                } else {
+                    false
+                };
 
                 let fd = match e.prepare_frame() {
                     Ok(fd) => fd,
@@ -50,7 +53,8 @@ pub async fn run<'q, NL: NativeLinker>(
 
                 update_fn(std_engine, e, &fd);
 
-                let should_update = sync_graphic_device_data(std_engine, &mut update_cb);
+                let should_update =
+                    sync_graphic_device_data(std_engine, &mut update_cb, final_rt_resized);
                 if std_engine.needs_populate_render_command(fd.backbuffer_index) {
                     populate_render_commands(
                         std_engine,
@@ -172,10 +176,17 @@ pub fn perform_resize(
 }
 
 /// returns should_update flag
-pub fn sync_graphic_device_data(e: &mut Engine, update_cb: &mut CommandBundle<VulkanGfx>) -> bool {
-    let sync_req = e
-        .object_storage
-        .sync_graphic_device_data(&mut e.gfx, &e.runtime_asset_manager);
+pub fn sync_graphic_device_data(
+    e: &mut Engine,
+    update_cb: &mut CommandBundle<VulkanGfx>,
+    final_rt_resized: bool,
+) -> bool {
+    let sync_req = e.object_storage.sync_graphic_device_data(
+        &mut e.gfx,
+        &e.runtime_asset_manager,
+        &e.final_rt,
+        final_rt_resized,
+    );
     if sync_req.invalidate_render_commands || e.gfx.descriptor_update_batcher.write_queued > 0 {
         e.invalidate_render_commands();
     }
@@ -330,7 +341,10 @@ pub fn populate_render_commands(
     for &camera_handle in e.object_storage.ordered_cameras.values().flatten() {
         let camera = e.object_storage.get_camera_direct(camera_handle);
         let camera_internal = &e.object_storage.camera_internals[camera_handle.0.get() - 1];
-        let screen_size = camera.output_size;
+        let output_size = match camera.output_size {
+            CameraOutputSize::FinalRenderTarget => e.final_rt.size(),
+            CameraOutputSize::Custom(x) => x,
+        };
         // TODO: defined by camera(composite graph)
         let mut attachment_descriptions =
             vec![crate::gfx::vk::VulkanGfxRenderPassAttachmentDescription {
@@ -391,15 +405,15 @@ pub fn populate_render_commands(
         let framebuffer = e.gfx.framebuffer_store.query(
             render_pass,
             framebuffer_attachments,
-            screen_size.0,
-            screen_size.1,
+            output_size.0,
+            output_size.1,
             &e.gfx.base,
         );
         rec = rec.begin_render_pass(
             &br::RenderPassBeginInfo::new(
                 render_pass,
                 framebuffer,
-                br::Extent2D::from(screen_size).into_rect(br::Offset2D::ZERO),
+                br::Extent2D::from(output_size).into_rect(br::Offset2D::ZERO),
                 &clear_values,
             ),
             br::SubpassContents::Inline,
@@ -435,6 +449,7 @@ pub fn populate_render_commands(
                     &e.gfx.engine_params_descriptor_set_layout,
                     &mut e.gfx.material_descriptor_storage,
                     &mut e.gfx.pipeline_layout_store,
+                    &e.final_rt,
                 );
                 let pl = e.gfx.pipeline_layout_store.query(
                     mat_ref.shader,
