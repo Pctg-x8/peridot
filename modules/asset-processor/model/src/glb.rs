@@ -5,9 +5,10 @@ use std::{
 };
 
 use peridot::{
-    LogicalAssetData,
+    AssetID, LogicalAssetData,
     math::{One, Quaternion, Vector3, Zero},
 };
+use peridot_asset_processing::{AssetProcessContext, MetadataAccess};
 use peridot_material::{
     CullingMode, MaterialAsset, MaterialPropertyBlock, MaterialPropertySlot, PrimitiveOrder,
 };
@@ -412,8 +413,10 @@ pub fn process(
                             Buffer::Internal { byte_length } => {
                                 let offset_in_buffer = a.2.buffer_range.start + n * a.2.byte_stride;
                                 assert!(
-                                    offset_in_buffer + dest_stride < byte_length,
-                                    "internal buffer read may out of range"
+                                    offset_in_buffer + dest_stride <= byte_length,
+                                    "internal buffer read may out of range: {} <= {}",
+                                    offset_in_buffer + dest_stride,
+                                    byte_length
                                 );
 
                                 r.seek(SeekFrom::Start(
@@ -454,20 +457,24 @@ pub fn process(
         }
     }
 
+    let mut default_material = None;
+    let mut prefab_gen_ctx = PrefabGeneratorContext {
+        mesh: &generated_mesh_asset_map,
+        material: &generated_mat_asset_map,
+        default_material: &mut default_material,
+        ctx,
+        metadata,
+        asset_group_id: &asset_group_id,
+    };
     for n in 0..parsed.scenes.len() {
         let scene_prefab_asset = GeneratedPrefabAsset {
-            root_entity: generate_scene_prefab(
-                &parsed,
-                n,
-                &generated_mat_asset_map,
-                &generated_mesh_asset_map,
-            ),
+            root_entity: generate_scene_prefab(&parsed, n, &mut prefab_gen_ctx),
         };
 
-        let asset_id = ctx.acquire_asset_id(
-            metadata,
+        let asset_id = prefab_gen_ctx.ctx.acquire_asset_id(
+            prefab_gen_ctx.metadata,
             crate::Processor::meta_generated_prefab_asset_id_key(n),
-            &asset_group_id,
+            prefab_gen_ctx.asset_group_id,
             GeneratedPrefabAsset::ASSET_TYPE,
             n.try_into().map_err(|_| ProcessError::TooManyPrefabs)?,
         );
@@ -476,18 +483,33 @@ pub fn process(
                 .create(true)
                 .truncate(true)
                 .write(true)
-                .open(ctx.prepare_runtime_asset_output(&asset_id))?,
+                .open(prefab_gen_ctx.ctx.prepare_runtime_asset_output(&asset_id))?,
         )?;
     }
 
     Ok(())
 }
 
+struct PrefabGeneratorContext<'env, 'process_env> {
+    pub material: &'env HashMap<usize, peridot::AssetID>,
+    pub mesh: &'env HashMap<(usize, usize), peridot::AssetID>,
+    pub default_material: &'env mut Option<peridot::AssetID>,
+    ctx: &'env mut AssetProcessContext<'process_env>,
+    metadata: &'env mut MetadataAccess,
+    asset_group_id: &'env AssetID,
+}
+impl PrefabGeneratorContext<'_, '_> {
+    pub fn request_default_material(&mut self) -> peridot::AssetID {
+        self.default_material
+            .get_or_insert_with(|| create_default_mat(self.ctx, self.metadata, self.asset_group_id))
+            .clone()
+    }
+}
+
 fn generate_scene_prefab(
     gltf: &peridot_tp_gltf::json::GLTF,
     scene_index: usize,
-    generated_mat_asset_map: &HashMap<usize, peridot::AssetID>,
-    generated_mesh_asset_map: &HashMap<(usize, usize), peridot::AssetID>,
+    ctx: &mut PrefabGeneratorContext,
 ) -> GeneratedPrefabEntity {
     let scene = &gltf.scenes[scene_index];
 
@@ -500,9 +522,7 @@ fn generate_scene_prefab(
             children: scene
                 .nodes
                 .iter()
-                .map(|&n| {
-                    generate_node_prefab(gltf, n, generated_mat_asset_map, generated_mesh_asset_map)
-                })
+                .map(|&n| generate_node_prefab(gltf, n, ctx))
                 .collect(),
         },
         render: None,
@@ -512,8 +532,7 @@ fn generate_scene_prefab(
 fn generate_node_prefab(
     gltf: &peridot_tp_gltf::json::GLTF,
     node_index: usize,
-    generated_mat_asset_map: &HashMap<usize, peridot::AssetID>,
-    generated_mesh_asset_map: &HashMap<(usize, usize), peridot::AssetID>,
+    ctx: &mut PrefabGeneratorContext,
 ) -> GeneratedPrefabEntity {
     let node = &gltf.nodes[node_index];
     let mesh = node.mesh.map(|n| &gltf.meshes[n]);
@@ -521,7 +540,7 @@ fn generate_node_prefab(
     let children = node
         .children
         .iter()
-        .map(|&n| generate_node_prefab(gltf, n, generated_mat_asset_map, generated_mesh_asset_map))
+        .map(|&n| generate_node_prefab(gltf, n, ctx))
         .collect::<Vec<_>>();
     if mesh.is_none_or(|m| m.primitives.len() <= 1) {
         // single mesh primitive or non-rendering node
@@ -542,24 +561,25 @@ fn generate_node_prefab(
                 scale: Vector3(node.scale[0], node.scale[1], node.scale[2]),
                 children,
             },
-            render: mesh.and_then(|m| m.primitives.first()).and_then(|(mp)| {
-                let Some(mesh) = generated_mesh_asset_map.get(&(node.mesh.expect("no mesh?"), 0))
-                else {
+            render: mesh.and_then(|m| m.primitives.first()).and_then(|mp| {
+                let Some(mesh) = ctx.mesh.get(&(node.mesh.expect("no mesh?"), 0)).cloned() else {
                     tracing::warn!("no mesh asset generated");
                     return None;
                 };
-                let Some(mat) = mp.material else {
-                    tracing::warn!("material not assigned for the mesh primitive");
-                    return None;
-                };
-                let Some(mat) = generated_mat_asset_map.get(&mat) else {
-                    tracing::warn!("no material asset generated");
-                    return None;
+                let mat = match mp.material {
+                    None => ctx.request_default_material(),
+                    Some(mat) => match ctx.material.get(&mat) {
+                        None => {
+                            tracing::warn!("no material asset generated");
+                            return None;
+                        }
+                        Some(mat) => mat.clone(),
+                    },
                 };
 
                 Some(GeneratedPrefabEntityRenderData {
-                    mesh: mesh.clone(),
-                    material: mat.clone(),
+                    mesh,
+                    material: mat,
                 })
             }),
         };
@@ -600,8 +620,7 @@ fn generate_node_prefab(
                         children: vec![],
                     },
                     render: 'gen_render: {
-                        let Some(mesh) = generated_mesh_asset_map.get(&(mesh_index, mp_index))
-                        else {
+                        let Some(mesh) = ctx.mesh.get(&(mesh_index, mp_index)).cloned() else {
                             tracing::warn!(
                                 mesh_index,
                                 prim_index = mp_index,
@@ -609,27 +628,20 @@ fn generate_node_prefab(
                             );
                             break 'gen_render None;
                         };
-                        let Some(mat) = mp.material else {
-                            tracing::warn!(
-                                mesh_index,
-                                prim_index = mp_index,
-                                "material not assigned for the mesh primitive"
-                            );
-                            break 'gen_render None;
-                        };
-                        let Some(mat) = generated_mat_asset_map.get(&mat) else {
-                            tracing::warn!(
-                                mesh_index,
-                                prim_index = mp_index,
-                                mat_index = mat,
-                                "no material asset generated"
-                            );
-                            break 'gen_render None;
+                        let mat = match mp.material {
+                            None => ctx.request_default_material(),
+                            Some(mat) => match ctx.material.get(&mat) {
+                                None => {
+                                    tracing::warn!("no material asset generated");
+                                    break 'gen_render None;
+                                }
+                                Some(mat) => mat.clone(),
+                            },
                         };
 
                         Some(GeneratedPrefabEntityRenderData {
-                            mesh: mesh.clone(),
-                            material: mat.clone(),
+                            mesh,
+                            material: mat,
                         })
                     },
                 })
@@ -638,6 +650,43 @@ fn generate_node_prefab(
         },
         render: None,
     }
+}
+
+fn create_default_mat(
+    ctx: &mut AssetProcessContext,
+    metadata: &mut MetadataAccess,
+    asset_group_id: &AssetID,
+) -> AssetID {
+    let mat_asset_id = ctx.acquire_asset_id(
+        metadata,
+        crate::Processor::META_GENERATED_DEFAULT_MATERIAL_ASSET_ID_KEY.into(),
+        asset_group_id,
+        peridot::ASSET_TYPE_MATERIAL,
+        -1,
+    );
+    MaterialAsset {
+        shader: DEFAULT_3D_PBR_SHADER_ASSET_ID,
+        properties: MaterialPropertyBlock {
+            map: FromIterator::from_iter([(
+                "materialProperties.roughness".into(),
+                MaterialPropertySlot::Float(1.0),
+            )]),
+        },
+        wireframed: false,
+        culling: CullingMode::Back,
+        prim_order: PrimitiveOrder::CounterClockwise,
+    }
+    .write(
+        &mut std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(ctx.prepare_runtime_asset_output(&mat_asset_id))
+            .expect("Failed to open default material asset"),
+    )
+    .expect("Failed to write default material asset");
+
+    mat_asset_id
 }
 
 fn attribute_try_from_gltf_attr_name(name: &str) -> Option<Attribute> {
