@@ -1,10 +1,10 @@
-package peridot:core;
+package peridot:peridot;
 
 interface debug {
     log: func(msg: string);
 }
 
-world peridot {
+world core {
     export main: func();
     import debug;
 }

@@ -1,16 +1,17 @@
 use parking_lot::RwLock;
 use peridot::audio::PreloadedPlayableWav;
 use peridot::math::{ProjectionMethod, Quaternion, Vector3};
-use peridot_math::Zero;
+use peridot_math::{PhysicalScreenFitting, Vector2, Zero};
 use peridot_stdengine::{
-    CameraData, CameraDepthStencilBufferRequirement, Engine as StdEngine, EntityRenderData,
-    MaterialPropertyBlock,
+    CameraData, CameraDepthStencilBufferRequirement, CameraOutputSize, Engine as StdEngine,
+    EntityHandle, EntityRenderData, MaterialPropertyBlock,
 };
 use std::sync::Arc;
 
 struct ScriptingState {
     wasi_ctx: wasmtime_wasi::WasiCtx,
     res_table: wasmtime::component::ResourceTable,
+    std_engine_ptr: std::sync::atomic::AtomicPtr<StdEngine>,
 }
 impl wasmtime_wasi::WasiView for ScriptingState {
     #[inline(always)]
@@ -20,6 +21,10 @@ impl wasmtime_wasi::WasiView for ScriptingState {
             table: &mut self.res_table,
         }
     }
+}
+
+mod wit_bindings {
+    wasmtime::component::bindgen!({ path: "./wit", inline: "package peridot:combined; world exposed { include peridot:peridot/core; import peridot:peridot/stdengine; }" });
 }
 
 pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinker>) {
@@ -32,19 +37,114 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         ScriptingState {
             wasi_ctx: wasmtime_wasi::WasiCtx::builder().build(),
             res_table: wasmtime::component::ResourceTable::new(),
+            std_engine_ptr: std::sync::atomic::AtomicPtr::new(&mut std_engine),
         },
     );
     let mut linker = wasmtime::component::Linker::<ScriptingState>::new(&script_engine);
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker).expect("wasi.init");
     linker
-        .instance("peridot:core/debug")
-        .expect("peridot.core.debug.init")
+        .instance("peridot:peridot/debug")
+        .expect("peridot.peridot.debug.init")
         .func_wrap("log", |_store, params: (String,)| {
             println!("[script debug log] {}", params.0);
 
             Ok(())
         })
-        .expect("peridot.core.debug.log.init");
+        .expect("peridot.peridot.debug.log.init");
+    let mut stdengine_if = linker
+        .instance("peridot:peridot/stdengine")
+        .expect("peridot.stdengine.init");
+    stdengine_if
+        .func_wrap("create-entity", |mut store, _params: ()| {
+            Ok((unsafe { &mut **store.data_mut().std_engine_ptr.get_mut() }
+                .create_entity()
+                .expose_scripting_bridge_value(),))
+        })
+        .expect("peridot.stdengine.create-entity.init");
+    stdengine_if
+        .func_wrap(
+            "entity-set-camera",
+            |mut store,
+             params: (
+                u64,
+                wit_bindings::peridot::peridot::stdengine::EntityCameraData,
+            )| {
+                EntityHandle::from_exposed_scripting_bridge_value(params.0)
+                    .set_camera(CameraData {
+                        projection_method: match params.1.projection_method {
+                            wit_bindings::peridot::peridot::stdengine::EntityCameraProjectionMethod::Perspective(x) => ProjectionMethod::Perspective {
+                                fov: x.fov
+                            },
+                            wit_bindings::peridot::peridot::stdengine::EntityCameraProjectionMethod::Orthographic(x) => ProjectionMethod::Orthographic {
+                                size: x.size
+                            },
+                            wit_bindings::peridot::peridot::stdengine::EntityCameraProjectionMethod::Physical(x) => ProjectionMethod::Physical {
+                                focal_length: x.focal_length,
+                                sensor_size: Vector2(x.sensor_size.0, x.sensor_size.1),
+                                screen_fitting: match x.screen_fitting {
+                                    wit_bindings::peridot::peridot::stdengine::EntityCameraScreenFitting::Vertical => PhysicalScreenFitting::Vertical,
+                                    wit_bindings::peridot::peridot::stdengine::EntityCameraScreenFitting::Horizontal => PhysicalScreenFitting::Horizontal,
+                                    wit_bindings::peridot::peridot::stdengine::EntityCameraScreenFitting::Shrink => PhysicalScreenFitting::Shrink,
+                                    wit_bindings::peridot::peridot::stdengine::EntityCameraScreenFitting::Enlarge => PhysicalScreenFitting::Enlarge,
+                                },
+                                lens_shift: Vector2(x.lens_shift.0, x.lens_shift.1)
+                            },
+                            wit_bindings::peridot::peridot::stdengine::EntityCameraProjectionMethod::Ui(x) => ProjectionMethod::UI {
+                                design_width: x.design_width,
+                                design_height: x.design_height,
+                            }
+                        },
+                        depth_range: (params.1.min_depth..params.1.max_depth).into(),
+                        output_size: match params.1.output_size {
+                            wit_bindings::peridot::peridot::stdengine::EntityCameraOutputSize::FinalRenderTarget => CameraOutputSize::FinalRenderTarget,
+                            wit_bindings::peridot::peridot::stdengine::EntityCameraOutputSize::Custom(x) => CameraOutputSize::Custom(Vector2(x.0, x.1))
+                        },
+                        depth_stencil: CameraDepthStencilBufferRequirement::from_bits_truncate(params.1.depth_stencil.as_array()[0] as _),
+                        order: params.1.order
+                    }, unsafe {
+                        &mut **store.data_mut().std_engine_ptr.get_mut()
+                    });
+
+                Ok(())
+            },
+        )
+        .expect("peridot.stdengine.entity-set-camera.init");
+    stdengine_if
+        .func_wrap(
+            "entity-transform-set-position",
+            |mut store, params: (u64, f32, f32, f32)| {
+                EntityHandle::from_exposed_scripting_bridge_value(params.0)
+                    .modify_transform(unsafe { &mut **store.data_mut().std_engine_ptr.get_mut() })
+                    .position = Vector3(params.1, params.2, params.3);
+
+                Ok(())
+            },
+        )
+        .expect("peridot.stdengine.entity-transform-set-position.init");
+    stdengine_if
+        .func_wrap(
+            "entity-transform-set-rotation",
+            |mut store, params: (u64, f32, f32, f32, f32)| {
+                EntityHandle::from_exposed_scripting_bridge_value(params.0)
+                    .modify_transform(unsafe { &mut **store.data_mut().std_engine_ptr.get_mut() })
+                    .rotation = Quaternion(params.1, params.2, params.3, params.4);
+
+                Ok(())
+            },
+        )
+        .expect("peridot.stdengine.entity-transform-set-rotation.init");
+    stdengine_if
+        .func_wrap(
+            "entity-transform-set-scale",
+            |mut store, params: (u64, f32, f32, f32)| {
+                EntityHandle::from_exposed_scripting_bridge_value(params.0)
+                    .modify_transform(unsafe { &mut **store.data_mut().std_engine_ptr.get_mut() })
+                    .scale = Vector3(params.1, params.2, params.3);
+
+                Ok(())
+            },
+        )
+        .expect("peridot.stdengine.entity-transform-set-scale.init");
     let script_component = wasmtime::component::Component::from_file(&script_engine, std::env::current_exe().unwrap().parent().unwrap().join("../../../../../examples/image-plane/scripts/test/target/wasm32-wasip2/debug/test_script.wasm")).unwrap();
     let script_instance = linker
         .instantiate(&mut global_store, &script_component)
@@ -61,28 +161,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
     let bgm = Arc::new(RwLock::new(bgm));
     e.audio_mixer().write().add_process(bgm.clone());
     e.audio_mixer().write().set_master_volume(0.5);
-
-    let camera_object = std_engine.create_entity();
-    camera_object.set_camera(
-        CameraData {
-            projection_method: ProjectionMethod::Physical {
-                focal_length: 30.0,
-                sensor_size: peridot_math::Vector2(35.0, 24.0),
-                screen_fitting: peridot_math::PhysicalScreenFitting::Shrink,
-                lens_shift: peridot_math::Vector2(0.0, 0.0),
-            },
-            depth_range: (0.1f32..10.0f32).into(),
-            output_size: peridot_stdengine::CameraOutputSize::FinalRenderTarget,
-            depth_stencil: CameraDepthStencilBufferRequirement::empty(),
-            order: 0,
-        },
-        &mut std_engine,
-    );
-    {
-        let tf = camera_object.modify_transform(&mut std_engine);
-        tf.position = Vector3(-4.0, -1.0, -3.0);
-        tf.rotation = tf.position.look_at(Vector3::ZERO, None);
-    }
 
     let plane_mesh =
         std_engine.create_runtime_asset(peridot::Primitive::uv_plane_centric_xy(1.0, 0.0), e);

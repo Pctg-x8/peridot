@@ -1,0 +1,65 @@
+package peridot:peridot;
+
+interface stdengine {
+    type entity-handle = u64;
+
+    record entity-camera-data {
+        projection-method: entity-camera-projection-method,
+        min-depth: f32,
+        max-depth: f32,
+        output-size: entity-camera-output-size,
+        depth-stencil: entity-camera-depth-stencil-buffer-requirement,
+        order: s32,
+    }
+
+    variant entity-camera-projection-method {
+        perspective(entity-camera-projection-method-perspective),
+        orthographic(entity-camera-projection-method-orthographic),
+        physical(entity-camera-projection-method-physical),
+        ui(entity-camera-projection-method-ui),
+    }
+
+    record entity-camera-projection-method-perspective {
+        fov: f32,
+    }
+
+    record entity-camera-projection-method-orthographic {
+        size: f32,
+    }
+
+    record entity-camera-projection-method-physical {
+        focal-length: f32,
+        sensor-size: tuple<f32, f32>,
+        screen-fitting: entity-camera-screen-fitting,
+        lens-shift: tuple<f32, f32>,
+    }
+
+    record entity-camera-projection-method-ui {
+        design-width: f32,
+        design-height: f32,
+    }
+
+    enum entity-camera-screen-fitting {
+        vertical,
+        horizontal,
+        shrink,
+        enlarge,
+    }
+
+    variant entity-camera-output-size {
+        final-render-target,
+        custom(tuple<u32, u32>),
+    }
+
+    flags entity-camera-depth-stencil-buffer-requirement {
+        depth,
+        stencil,
+        precise-depth,
+    }
+
+    create-entity: func() -> entity-handle;
+    entity-set-camera: func(handle: entity-handle, data: entity-camera-data);
+    entity-transform-set-position: func(entity: entity-handle, x: f32, y: f32, z: f32);
+    entity-transform-set-rotation: func(entity: entity-handle, x: f32, y: f32, z: f32, w: f32);
+    entity-transform-set-scale: func(entity: entity-handle, x: f32, y: f32, z: f32);
+}

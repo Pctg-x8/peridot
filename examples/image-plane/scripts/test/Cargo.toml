@@ -8,3 +8,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen = "0.64.1"
+peridot-math = { path = "../../../../modules/math", default-features = false }
