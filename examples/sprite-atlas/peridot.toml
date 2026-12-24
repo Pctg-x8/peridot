@@ -1,0 +1,3 @@
+app_package_id = 'sprite-atlas'
+asset_dir = "assets"
+engine_features = ["mt"]
