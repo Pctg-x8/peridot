@@ -499,7 +499,7 @@ struct PrefabGeneratorContext<'env, 'process_env> {
     asset_group_id: &'env AssetID,
 }
 impl PrefabGeneratorContext<'_, '_> {
-    pub fn query_default_material(&mut self) -> peridot::AssetID {
+    pub fn request_default_material(&mut self) -> peridot::AssetID {
         self.default_material
             .get_or_insert_with(|| create_default_mat(self.ctx, self.metadata, self.asset_group_id))
             .clone()
@@ -567,7 +567,7 @@ fn generate_node_prefab(
                     return None;
                 };
                 let mat = match mp.material {
-                    None => ctx.query_default_material(),
+                    None => ctx.request_default_material(),
                     Some(mat) => match ctx.material.get(&mat) {
                         None => {
                             tracing::warn!("no material asset generated");
@@ -629,7 +629,7 @@ fn generate_node_prefab(
                             break 'gen_render None;
                         };
                         let mat = match mp.material {
-                            None => ctx.query_default_material(),
+                            None => ctx.request_default_material(),
                             Some(mat) => match ctx.material.get(&mat) {
                                 None => {
                                     tracing::warn!("no material asset generated");
