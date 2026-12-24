@@ -38,6 +38,8 @@ impl AssetResourceType for GeneratedPrefabAsset {
     ) -> Result<AssetResource, Self::Error> {
         let content = Self::from_asset_blob(engine.open_raw_asset_by_id(id.clone())?)?;
 
+        println!("prefab content: {:#?}", content.root_entity);
+
         Ok(AssetResource::Prefab(RuntimePrefab {
             root_entity: convert_recursive(content.root_entity, dep_loader, engine, mm)?,
         }))

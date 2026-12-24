@@ -39,6 +39,9 @@ impl Processor {
         format!("io.ct2.peridot.asset-processor.model.generated-asset-id.material[{index}]").into()
     }
 
+    pub(self) const META_GENERATED_DEFAULT_MATERIAL_ASSET_ID_KEY: &str =
+        "io.ct2.peridot.asset-processor.model.generated-asset-id.material.default";
+
     pub(self) fn meta_generated_prefab_asset_id_key(
         index: usize,
     ) -> peridot_asset_processing::metadata::Key {
