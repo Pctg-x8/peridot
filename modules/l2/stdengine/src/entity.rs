@@ -3,12 +3,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bedrock as br;
 use bitflags::bitflags;
+use peridot_material::MaterialPropertySlot;
 use peridot_math::{
     Matrix4, Matrix4F32, One, ProjectionMethod, Quaternion, QuaternionF32, Vector2, Vector3,
     Vector3F32, Zero,
 };
 use peridot_runtime_asset_manager::{
-    RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeSprite, TypedAssetResourceHandle,
+    AssetResourceHandle, RuntimeAssetManager, RuntimeMaterial, RuntimeMesh, RuntimeSprite,
+    TypedAssetResourceHandle,
 };
 use peridot_shader::engine_params::{CameraParameters, ObjectParameters};
 
@@ -26,6 +28,17 @@ impl EntityHandle {
     #[inline(always)]
     pub fn set_parent(&self, parent: EntityHandle, e: &mut Engine) {
         e.object_storage.set_parent(*self, parent)
+    }
+
+    #[inline(always)]
+    pub fn iter_child_entity_handles<'e>(
+        &self,
+        e: &'e mut Engine,
+    ) -> impl Iterator<Item = EntityHandle> + 'e {
+        e.object_storage.transforms[self.0.get() - 1]
+            .children
+            .iter()
+            .map(|x| e.object_storage.transforms[x.0.get() - 1].bound_entity)
     }
 
     #[inline(always)]
@@ -63,6 +76,21 @@ pub struct ModifyEntityRenderData<'a> {
     runtime_asset_manager: &'a RuntimeAssetManager,
 }
 impl ModifyEntityRenderData<'_> {
+    #[inline(always)]
+    pub fn replace_material(
+        &mut self,
+        mat: TypedAssetResourceHandle<RuntimeMaterial>,
+        initial_property_overrides: HashMap<String, MaterialPropertySlot<AssetResourceHandle>>,
+    ) {
+        self.data.material = mat;
+        self.data.material_property_block = MaterialPropertyBlock::new_internal(
+            mat,
+            initial_property_overrides,
+            self.runtime_asset_manager,
+            self.gfx,
+        )
+    }
+
     #[inline(always)]
     pub fn material_set_sprite2d(
         &mut self,
