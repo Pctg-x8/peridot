@@ -500,7 +500,7 @@ pub fn populate_render_commands(
                             index.buffer_offset as _,
                             index.r#type.into_vk(),
                         )
-                        .draw_indexed(plane_mesh_ref.vertex_count, 1, 0, 0, 0);
+                        .draw_indexed(index.count, 1, 0, 0, 0);
                 } else {
                     rec = rec.draw(plane_mesh_ref.vertex_count, 1, 0, 0);
                 }
