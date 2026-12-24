@@ -91,23 +91,23 @@ impl RawInputHandler {
                 );*/
                 let is_press = (kd.Flags as u32 & RI_KEY_BREAK) == 0;
                 let ty = match kd.VKey as i32 {
-                    v if v == VK_BACK.0 as _ => NativeButtonInput::Backspace,
-                    v if v == VK_RETURN.0 as _ => NativeButtonInput::Enter,
-                    v if v == VK_LSHIFT.0 as _ => NativeButtonInput::LeftShift,
-                    v if v == VK_RSHIFT.0 as _ => NativeButtonInput::RightShift,
-                    v if v == VK_LCONTROL.0 as _ => NativeButtonInput::LeftControl,
-                    v if v == VK_RCONTROL.0 as _ => NativeButtonInput::RightControl,
-                    v if v == VK_LWIN.0 as _ => NativeButtonInput::LeftMeta,
-                    v if v == VK_RWIN.0 as _ => NativeButtonInput::RightMeta,
-                    v if v == VK_LMENU.0 as _ => NativeButtonInput::LeftAlt,
-                    v if v == VK_RMENU.0 as _ => NativeButtonInput::RightAlt,
-                    v if v == VK_CAPITAL.0 as _ => NativeButtonInput::CapsLock,
-                    v if v == VK_ESCAPE.0 as _ => NativeButtonInput::Esc,
-                    v if v == VK_SPACE.0 as _ => NativeButtonInput::Character(' '),
-                    v if v == VK_LEFT.0 as _ => NativeButtonInput::LeftArrow,
-                    v if v == VK_RIGHT.0 as _ => NativeButtonInput::RightArrow,
-                    v if v == VK_UP.0 as _ => NativeButtonInput::UpArrow,
-                    v if v == VK_DOWN.0 as _ => NativeButtonInput::DownArrow,
+                    v if v == VK_BACK.0 as i32 => NativeButtonInput::Backspace,
+                    v if v == VK_RETURN.0 as i32 => NativeButtonInput::Enter,
+                    v if v == VK_LSHIFT.0 as i32 => NativeButtonInput::LeftShift,
+                    v if v == VK_RSHIFT.0 as i32 => NativeButtonInput::RightShift,
+                    v if v == VK_LCONTROL.0 as i32 => NativeButtonInput::LeftControl,
+                    v if v == VK_RCONTROL.0 as i32 => NativeButtonInput::RightControl,
+                    v if v == VK_LWIN.0 as i32 => NativeButtonInput::LeftMeta,
+                    v if v == VK_RWIN.0 as i32 => NativeButtonInput::RightMeta,
+                    v if v == VK_LMENU.0 as i32 => NativeButtonInput::LeftAlt,
+                    v if v == VK_RMENU.0 as i32 => NativeButtonInput::RightAlt,
+                    v if v == VK_CAPITAL.0 as i32 => NativeButtonInput::CapsLock,
+                    v if v == VK_ESCAPE.0 as i32 => NativeButtonInput::Esc,
+                    v if v == VK_SPACE.0 as i32 => NativeButtonInput::Character(' '),
+                    v if v == VK_LEFT.0 as i32 => NativeButtonInput::LeftArrow,
+                    v if v == VK_RIGHT.0 as i32 => NativeButtonInput::RightArrow,
+                    v if v == VK_UP.0 as i32 => NativeButtonInput::UpArrow,
+                    v if v == VK_DOWN.0 as i32 => NativeButtonInput::DownArrow,
                     c if ((b'0' as i32)..=(b'9' as i32)).contains(&c) => {
                         NativeButtonInput::Character(c as u8 as _)
                     }
@@ -124,17 +124,17 @@ impl RawInputHandler {
                         NativeButtonInput::FunctionKey(1 + (c - VK_F1.0 as i32) as u8)
                     }
                     // multi emu
-                    v if v == VK_SHIFT.0 as _ => {
+                    v if v == VK_SHIFT.0 as i32 => {
                         p.dispatch_button_event(NativeButtonInput::LeftShift, is_press);
                         p.dispatch_button_event(NativeButtonInput::RightShift, is_press);
                         return;
                     }
-                    v if v == VK_CONTROL.0 as _ => {
+                    v if v == VK_CONTROL.0 as i32 => {
                         p.dispatch_button_event(NativeButtonInput::LeftControl, is_press);
                         p.dispatch_button_event(NativeButtonInput::RightControl, is_press);
                         return;
                     }
-                    v if v == VK_MENU.0 as _ => {
+                    v if v == VK_MENU.0 as i32 => {
                         p.dispatch_button_event(NativeButtonInput::LeftAlt, is_press);
                         p.dispatch_button_event(NativeButtonInput::RightAlt, is_press);
                         return;

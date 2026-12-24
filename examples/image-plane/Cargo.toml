@@ -25,11 +25,12 @@ peridot-rendering-configuration = { path = "../../modules/rendering-configuratio
 async-std = "1.7"
 parking_lot = "0.12"
 ktx = { path = "../../thirdparty/ktx" }
-peridot-archive = { path = "../../modules/archive", features = ["async-rt-async-std"] }
 futures-util = "0.3"
 tracing = "0.1"
 peridot-runtime-asset-manager = { path = "../../modules/runtime-asset-manager" }
 peridot-material = { path = "../../modules/material" }
 peridot-stdengine = { path = "../../modules/l2/stdengine" }
+wasmtime = { version = "52" }
+wasmtime-wasi = { version = "52" }
 
 log = "0.4"

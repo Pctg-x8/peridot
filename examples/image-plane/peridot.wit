@@ -1,0 +1,10 @@
+package peridot:core;
+
+interface debug {
+    log: func(msg: string);
+}
+
+world peridot {
+    export main: func();
+    import debug;
+}
