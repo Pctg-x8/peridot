@@ -19,6 +19,10 @@ public struct VertexShaderContext {
     return mul(cameraParameters.viewProjectionMatrix,
                mul(objectParameters.transformMatrix, inObjectSpace));
   }
+
+  public func objectToWorldSpace(float4 inObjectSpace) -> float4 {
+      return mul(objectParameters.transformMatrix, inObjectSpace);
+  }
 }
 
 public struct FragmentShaderContext {}
