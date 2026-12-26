@@ -330,7 +330,8 @@ pub async fn game_main<'q, NL: peridot::NativeLinker>(e: &mut peridot::Engine<'q
             },
         )
         .expect("peridot.stdengine.entity-set-render-data.init");
-    let script_component = wasmtime::component::Component::from_file(&script_engine, std::env::current_exe().unwrap().parent().unwrap().join("../../../../../examples/image-plane/scripts/test/target/wasm32-wasip2/debug/test_script.wasm")).unwrap();
+    // let script_component = wasmtime::component::Component::from_file(&script_engine, std::env::current_exe().unwrap().parent().unwrap().join("../../../../../examples/image-plane/scripts/test/target/wasm32-wasip2/debug/test_script.wasm")).unwrap();
+    let script_component = wasmtime::component::Component::from_file(&script_engine, std::env::current_exe().unwrap().parent().unwrap().join("../../../../../examples/image-plane/scripts/test-cs/bin/Debug/net10.0/wasi-wasm/publish/test-cs.wasm")).unwrap();
     let script_instance = linker
         .instantiate_async(&mut global_store, &script_component)
         .await
