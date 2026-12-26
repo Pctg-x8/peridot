@@ -1,6 +1,6 @@
 pub mod peridot {
     pub mod wit {
-        wit_bindgen::generate!({ path: "../../wit", inline: "package peridot:combined; world exposure { include peridot:peridot/core; import peridot:peridot/stdengine; }", generate_all });
+        wit_bindgen::generate!({ path: "../../wit", world: "world-stdengine" });
     }
 
     pub use self::wit::Guest as ScriptImpl;

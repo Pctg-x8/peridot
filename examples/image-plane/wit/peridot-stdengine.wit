@@ -112,3 +112,8 @@ interface stdengine {
     entity-transform-set-scale: func(entity: entity-handle, x: f32, y: f32, z: f32);
     entity-set-render-data: func(entity: entity-handle, mesh: runtime-asset-handle, material: runtime-asset-handle);
 }
+
+world world-stdengine {
+    include core;
+    import stdengine;
+}
