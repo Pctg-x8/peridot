@@ -30,7 +30,7 @@ tracing = "0.1"
 peridot-runtime-asset-manager = { path = "../../modules/runtime-asset-manager" }
 peridot-material = { path = "../../modules/material" }
 peridot-stdengine = { path = "../../modules/l2/stdengine" }
-wasmtime = { version = "52" }
+wasmtime = { version = "52", features = ["component-model-async"] }
 wasmtime-wasi = { version = "52" }
 
 log = "0.4"

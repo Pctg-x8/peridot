@@ -31,6 +31,11 @@ impl EntityHandle {
     }
 
     #[inline(always)]
+    pub fn get_transform<'a>(&self, e: &'a Engine) -> &'a TransformData {
+        e.object_storage.get_transform(*self)
+    }
+
+    #[inline(always)]
     pub fn modify_transform<'a>(&self, e: &'a mut Engine) -> &'a mut TransformData {
         e.object_storage.modify_transform(*self)
     }

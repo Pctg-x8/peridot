@@ -4,7 +4,13 @@ interface debug {
     log: func(msg: string);
 }
 
+interface time {
+    delta-time: func() -> f32;
+}
+
 world core {
-    export main: func();
+    export setup: async func();
+    export update: func();
     import debug;
+    import time;
 }

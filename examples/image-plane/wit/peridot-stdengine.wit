@@ -1,6 +1,51 @@
 package peridot:peridot;
 
 interface stdengine {
+    type runtime-asset-handle = u64;
+    type asset-load-error = u8;
+    type asset-type = u64;
+
+    load-asset: func(identifier: string, %type: asset-type) -> result<option<runtime-asset-handle>>;
+
+    record mesh {
+        index: option<mesh-index>,
+        vertex-streams: list<mesh-vertex-stream>,
+        primitive-topology: mesh-primitive-topology,
+    }
+
+    variant mesh-index {
+        %u16(list<u16>),
+        %u32(list<u32>),
+    }
+
+    record mesh-vertex-stream {
+        attributes: list<mesh-vertex-attribute>,
+        stride: u64,
+        data: list<u8>
+    }
+
+    record mesh-vertex-attribute {
+        semantic: mesh-vertex-semantic,
+        format: mesh-vertex-format,
+        offset: u64,
+    }
+
+    variant mesh-vertex-semantic {
+        position(u8),
+        texcoord(u8)
+    }
+
+    enum mesh-vertex-format {
+        float2,
+        float3,
+    }
+
+    enum mesh-primitive-topology {
+        triangle-list,
+    }
+
+    create-runtime-asset-mesh: func(mesh: mesh) -> runtime-asset-handle;
+
     type entity-handle = u64;
 
     record entity-camera-data {
@@ -59,7 +104,11 @@ interface stdengine {
 
     create-entity: func() -> entity-handle;
     entity-set-camera: func(handle: entity-handle, data: entity-camera-data);
+    entity-transform-get-position: func(entity: entity-handle) -> tuple<f32, f32, f32>;
     entity-transform-set-position: func(entity: entity-handle, x: f32, y: f32, z: f32);
+    entity-transform-get-rotation: func(entity: entity-handle) -> tuple<f32, f32, f32, f32>;
     entity-transform-set-rotation: func(entity: entity-handle, x: f32, y: f32, z: f32, w: f32);
+    entity-transform-get-scale: func(entity: entity-handle) -> tuple<f32, f32, f32>;
     entity-transform-set-scale: func(entity: entity-handle, x: f32, y: f32, z: f32);
+    entity-set-render-data: func(entity: entity-handle, mesh: runtime-asset-handle, material: runtime-asset-handle);
 }
