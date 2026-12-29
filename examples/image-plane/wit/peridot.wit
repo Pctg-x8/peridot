@@ -8,9 +8,17 @@ interface time {
     delta-time: func() -> f32;
 }
 
-world core {
+world core-exports {
     export setup: async func();
     export update: func();
+}
+
+world core-imports {
     import debug;
     import time;
+}
+
+world core {
+    include core-imports;
+    include core-exports;
 }

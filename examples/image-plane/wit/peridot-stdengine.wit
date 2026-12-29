@@ -113,6 +113,11 @@ interface stdengine {
     entity-set-render-data: func(entity: entity-handle, mesh: runtime-asset-handle, material: runtime-asset-handle);
 }
 
+world world-stdengine-imports {
+    include core-imports;
+    import stdengine;
+}
+
 world world-stdengine {
     include core;
     import stdengine;

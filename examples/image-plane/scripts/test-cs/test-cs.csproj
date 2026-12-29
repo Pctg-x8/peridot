@@ -16,10 +16,66 @@
   <ItemGroup>
     <PackageReference Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK" Version="0.8.0-preview*" />
     <PackageReference Include="runtime.win-x64.microsoft.dotnet.ilcompiler.llvm" Version="10.0.0-rc.1.26306.1" />
+    <ProjectReference Include="../../script-lib/csharp/Peridot.csproj" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <PeridotWitPath>$(MSBuildProjectDirectory)/../../wit</PeridotWitPath>
+  </PropertyGroup>
   <ItemGroup>
-    <Wit Include="../../wit" World="world-stdengine" />
+    <PeridotWitFiles Include="$(PeridotWitPath)/**/*.wit" />
   </ItemGroup>
+
+  <!-- Outputsが空だと正しく再ビルド判定してくれないっぽいので適当なファイルを置いて空文字列にならないようにする必要があるらしい -->
+  <Target Name="PeridotWasmScripting_GenerateInterfaceFiles" Inputs="@(PeridotWitFiles);$(MSBuildProjectFile)" Outputs="@(PeridotWitGeneratedInterfaceFiles);$(PeridotWitOutputPath)/lastbuild">
+    <PropertyGroup>
+      <PeridotWitOutputPath>$(IntermediateOutputPath)wit</PeridotWitOutputPath>
+    </PropertyGroup>
+    <ItemGroup>
+      <PeridotWitGeneratedInterfaceFiles Include="$(PeridotWitOutputPath)/**/*.wit" />
+    </ItemGroup>
+
+    <RemoveDir Directories="$(PeridotWitOutputPath)" />
+    <MakeDir Directories="$(PeridotWitOutputPath)" />
+    <Exec Command="wit-bindgen csharp $(PeridotWitPath) --world world-stdengine --runtime native-aot --out-dir $(PeridotWitOutputPath)" />
+
+    <!-- Imports系は別アセンブリで定義してるのとバッティングするので消す -->
+    <ItemGroup>
+      <PeridotWitGeneratedImportCsFiles Include="$(PeridotWitOutputPath)/*.Imports.*.cs" />
+      <PeridotWitGeneratedSupportCsFiles Include="$(PeridotWitOutputPath)/*_attribute.cs" />
+    </ItemGroup>
+    <Delete Files="@(PeridotWitGeneratedImportCsFiles)" />
+    <Delete Files="@(PeridotWitGeneratedSupportCsFiles)" />
+
+    <WriteLinesToFile File="$(PeridotWitOutputPath)/lastbuild" Lines="" Overwrite="true" />
+
+    <ItemGroup>
+      <FileWrites Include="$(PeridotWitOutputPath)/lastbuild" />
+      <FileWrites Include="$(PeridotWitOutputPath)/**" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PeridotWasmScripting_SetLinkerArg" BeforeTargets="LinkNativeLlvm">
+    <PropertyGroup>
+      <PeridotWitOutputPath>$(IntermediateOutputPath)wit</PeridotWitOutputPath>
+    </PropertyGroup>
+    <ItemGroup>
+      <PeridotWitGeneratedInterfaceFiles Include="$(PeridotWitOutputPath)/**/*.wit" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <CustomLinkerArg Include="@(PeridotWitGeneratedInterfaceFiles->Replace('\', '/')->'-Wl,--component-type,&quot;%(Identity)&quot;')" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PeridotWasmScripting_CompileGeneratedCsFiles" BeforeTargets="BeforeCompile" AfterTargets="PeridotWasmScripting_GenerateInterfaceFiles">
+	<PropertyGroup>
+	  <PeridotWitOutputPath>$(IntermediateOutputPath)wit</PeridotWitOutputPath>
+	</PropertyGroup>
+
+	<ItemGroup>
+	  <Compile Include="$(PeridotWitOutputPath)/**/*.cs" KeepDuplicates="false" />
+	</ItemGroup>
+  </Target>
 
 </Project>
