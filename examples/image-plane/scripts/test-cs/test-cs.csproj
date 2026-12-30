@@ -11,11 +11,12 @@
     <PublishTrimmed>true</PublishTrimmed>
     <InvariantGlobalization>true</InvariantGlobalization>
     <SelfContained>true</SelfContained>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK" Version="0.8.0-preview*" />
-    <PackageReference Include="runtime.win-x64.microsoft.dotnet.ilcompiler.llvm" Version="10.0.0-rc.1.26306.1" />
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-*" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).microsoft.dotnet.ilcompiler.llvm" Version="10.0.0-*" />
     <ProjectReference Include="../../script-lib/csharp/Peridot.csproj" />
   </ItemGroup>
 
@@ -26,8 +27,10 @@
     <PeridotWitFiles Include="$(PeridotWitPath)/**/*.wit" />
   </ItemGroup>
 
+  <Target Name="BuildThenPublish" AfterTargets="Build" DependsOnTargets="Publish" />
+
   <!-- Outputsが空だと正しく再ビルド判定してくれないっぽいので適当なファイルを置いて空文字列にならないようにする必要があるらしい -->
-  <Target Name="PeridotWasmScripting_GenerateInterfaceFiles" Inputs="@(PeridotWitFiles);$(MSBuildProjectFile)" Outputs="@(PeridotWitGeneratedInterfaceFiles);$(PeridotWitOutputPath)/lastbuild">
+  <Target Name="PeridotWasmScripting_GenerateInterfaceFiles" Inputs="@(PeridotWitFiles);$(MSBuildProjectFile)" Outputs="@(PeridotWitGeneratedInterfaceFiles);$(PeridotWitOutputPath)/lastbuild" BeforeTargets="BeforeCompile">
     <PropertyGroup>
       <PeridotWitOutputPath>$(IntermediateOutputPath)wit</PeridotWitOutputPath>
     </PropertyGroup>
