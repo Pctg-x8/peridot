@@ -1,7 +1,6 @@
 mod manifest;
 mod path;
 mod platform;
-mod project;
 mod shellutil;
 mod steps;
 mod subcommands;

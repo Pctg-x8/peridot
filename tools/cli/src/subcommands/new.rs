@@ -1,6 +1,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use clap::Parser;
+use peridot_project_manifest::Project;
 
 use crate::shellutil::handle_process_result;
 
@@ -36,7 +37,7 @@ pub fn run(args: Args) {
         .inspect_err(|e| tracing::error!(reason = ?e, "Failed to create assets directory"))
         .is_ok();
 
-    let peridot_project = crate::project::Project {
+    let peridot_project = Project {
         app_package_id: args.app_id.unwrap_or_else(|| {
             args.path
                 .components()

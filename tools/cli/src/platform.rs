@@ -5,7 +5,9 @@ mod windows;
 
 use std::path::{Path, PathBuf};
 
-use crate::{project::PlatformConfiguration, subcommands::build::BuildMode};
+use peridot_project_manifest::Project;
+
+use crate::subcommands::build::BuildMode;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Platform {
@@ -78,12 +80,7 @@ impl Platform {
         }
     }
 
-    pub fn build(
-        self,
-        options: &BuildOptions,
-        project_config: &PlatformConfiguration,
-        build_mode: BuildMode,
-    ) {
+    pub fn build(self, options: &BuildOptions, project_config: &Project, build_mode: BuildMode) {
         match self {
             Self::Windows => self::windows::build(options, project_config, build_mode),
             Self::Mac => self::mac::build(options, project_config, build_mode),

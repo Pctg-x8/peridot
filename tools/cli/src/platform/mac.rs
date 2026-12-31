@@ -2,19 +2,15 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use pbxproj::{Decodable, ElementWrite};
+use peridot_project_manifest::Project;
 
 use crate::manifest::*;
 use crate::path::{generated_runtime_assets_dir, vulkan_sdk_path};
-use crate::project::PlatformConfiguration;
 use crate::steps;
 use crate::subcommands::build::BuildMode;
 use crate::util_traits::DirectoryPathExt;
 
-pub fn build(
-    options: &super::BuildOptions,
-    project_config: &PlatformConfiguration,
-    build_mode: BuildMode,
-) {
+pub fn build(options: &super::BuildOptions, project_config: &Project, build_mode: BuildMode) {
     let postlink = build_mode == BuildMode::Normal || build_mode == BuildMode::Run;
     let after_run = build_mode == BuildMode::Run;
 
@@ -48,7 +44,7 @@ pub fn build(
     steps::gen_userlib_import_code(
         &ctx,
         project_name,
-        project_config.title.unwrap_or(project_name),
+        project_config.title.as_deref().unwrap_or(project_name),
         &project_version,
         options.entry_fn_name,
     );
