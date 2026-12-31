@@ -2,6 +2,7 @@ extern crate peridot_marble_editor_model as model;
 extern crate peridot_marble_editor_shared as shared;
 
 use bitflags::bitflags;
+use clap::Parser;
 use core::{cell::Cell, pin::Pin};
 #[cfg(target_os = "linux")]
 use linux_epoll::{Epoll, EpollEventBits};
@@ -23,8 +24,6 @@ use std::{
     rc::Rc,
     sync::Mutex,
 };
-#[cfg(target_os = "macos")]
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[cfg(not(windows))]
 use crate::rendering::RenderMessageSender;
@@ -78,15 +77,15 @@ mod uicore;
 mod uikit;
 mod utils;
 
+#[derive(clap::Parser)]
+pub struct LaunchArgs {
+    pub project: Option<PathBuf>,
+}
+
 pub fn launch() {
     #[cfg(windows)]
     utils::platform::windows::set_panic_hook();
 
-    #[cfg(target_os = "macos")]
-    tracing_subscriber::registry()
-        .with(utils::platform::mac::LogLayer)
-        .with(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
     #[cfg(windows)]
     tracing_subscriber::fmt()
         .pretty()
@@ -102,6 +101,15 @@ pub fn launch() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_thread_names(true)
         .init();
+
+    for x in std::env::args() {
+        tracing::debug!(?x);
+    }
+
+    let args = LaunchArgs::parse();
+    let launch_project_dir = args
+        .project
+        .unwrap_or_else(|| std::env::current_dir().expect("current_dir"));
 
     profiler::init_profiler();
     tracing::info!("app start");
@@ -234,6 +242,7 @@ pub fn launch() {
         &global_time_base,
         &renderer_sync,
         &preview_state,
+        Application::new(launch_project_dir)
     ));
     #[cfg(target_os = "macos")]
     unsafe {
@@ -1251,6 +1260,7 @@ impl<'sys> CoreLoop<'sys> {
         global_time_base: &'sys std::time::Instant,
         renderer_sync: &'sys Mutex<RendererSync>,
         committed_preview_state: &'sys Mutex<rendering::preview::CommittedState>,
+        application: Application,
     ) -> Self {
         // いくつかは現時点では初期化できない いまのところどれもdropしない型なので適当な値で埋めておく
         Self {
@@ -1263,7 +1273,7 @@ impl<'sys> CoreLoop<'sys> {
             #[cfg(debug_assertions)]
             exclusive_state_flags: CoreLoopExclusiveStateFlags::empty(),
             // base model
-            application: Application::new(),
+            application,
             // base functionalities
             composite_tree: CompositeTree::new(),
             ht_manager: HitTestTreeManager::new(),

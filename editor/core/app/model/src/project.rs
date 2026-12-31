@@ -9,11 +9,10 @@ pub(super) struct State {
     pub(super) root_dir: PathBuf,
 }
 impl State {
-    pub(super) fn new() -> Self {
-        // TODO: このあたり外部から与えて直接初期化できるようにしたいかも
+    pub(super) fn new(root_dir: PathBuf) -> Self {
         Self {
             name: "New Project".into(),
-            root_dir: std::env::current_dir().expect("current_dir"),
+            root_dir,
         }
     }
 }

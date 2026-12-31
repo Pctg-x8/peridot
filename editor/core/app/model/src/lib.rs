@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeSet, HashSet, VecDeque},
     num::NonZeroUsize,
+    path::PathBuf,
 };
 
 use peridot_marble_editor_shared::NonDropAnyTypeQueue;
@@ -155,7 +156,7 @@ pub struct Application {
     project: self::project::State,
 }
 impl Application {
-    pub fn new() -> Self {
+    pub fn new(root_dir: PathBuf) -> Self {
         Self {
             objects: Vec::new(),
             free_object_indices: BTreeSet::new(),
@@ -165,7 +166,7 @@ impl Application {
             removed_object_render_ids: Vec::new(),
             world_matrix_recompute_targets: HashSet::new(),
             asset_explorer: self::asset_explorer::State::new(),
-            project: self::project::State::new(),
+            project: self::project::State::new(root_dir),
         }
     }
 
