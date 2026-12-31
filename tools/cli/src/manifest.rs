@@ -1,5 +1,6 @@
 //! Cargo Manifest
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -7,12 +8,15 @@ fn is_false(b: &bool) -> bool {
     !b
 }
 
+type Key<'s> = Cow<'s, str>;
+type Others<'s> = HashMap<Key<'s>, toml::Value>;
+
 #[derive(serde::Deserialize, serde::Serialize, Debug)]
 pub struct CargoPackageSection<'s> {
     pub name: Option<&'s str>,
     pub version: Option<&'s str>,
     #[serde(flatten)]
-    pub others: HashMap<&'s str, toml::Value>,
+    pub others: Others<'s>,
 }
 #[derive(serde::Deserialize, serde::Serialize, Debug)]
 pub struct CargoDependencyOptions<'s> {
@@ -21,7 +25,7 @@ pub struct CargoDependencyOptions<'s> {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub features: Vec<&'s str>,
     #[serde(flatten, borrow = "'s")]
-    pub others: HashMap<&'s str, toml::Value>,
+    pub others: Others<'s>,
 }
 impl<'s> Default for CargoDependencyOptions<'s> {
     fn default() -> Self {
@@ -57,10 +61,10 @@ pub enum CargoDependency<'s> {
 pub struct CargoManifest<'s> {
     #[serde(borrow = "'s")]
     pub package: Option<CargoPackageSection<'s>>,
-    #[serde(borrow = "'s", serialize_with = "toml::ser::tables_last")]
+    #[serde(borrow = "'s")]
     pub dependencies: HashMap<&'s str, CargoDependency<'s>>,
     #[serde(flatten)]
-    pub others: HashMap<&'s str, toml::Value>,
+    pub others: Others<'s>,
 }
 
 pub fn gen_manifest(
