@@ -1,8 +1,5 @@
-mod peridot;
-mod peridot_helplib;
-
-static PLANE_ENTITY: peridot_helplib::UnsafeSyncCell<peridot::stdengine::Entity> =
-    peridot_helplib::UnsafeSyncCell(core::cell::Cell::new(unsafe {
+static PLANE_ENTITY: peridot::helper::UnsafeSyncCell<peridot::stdengine::Entity> =
+    peridot::helper::UnsafeSyncCell(core::cell::Cell::new(unsafe {
         core::mem::MaybeUninit::zeroed().assume_init()
     }));
 

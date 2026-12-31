@@ -1,16 +1,17 @@
 pub mod wit {
-    wit_bindgen::generate!({ path: "../../wit", world: "world-stdengine" });
+    wit_bindgen::generate!({ path: "../../wit", world: "world-stdengine", pub_export_macro: true });
 }
+
+pub mod helper;
 
 pub use self::wit::Guest as ScriptImpl;
 
 #[macro_export]
 macro_rules! export {
-        ($ty_name: ident) => {
-            $crate::peridot::wit::export!($ty_name with_types_in $crate::peridot::wit);
-        }
+    ($ty_name: ident) => {
+        $crate::wit::export!($ty_name with_types_in $crate::wit);
     }
-pub use export;
+}
 
 pub mod debug {
     use super::wit;
