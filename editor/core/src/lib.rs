@@ -83,18 +83,6 @@ pub struct LaunchArgs {
 }
 
 pub fn launch() {
-    #[cfg(windows)]
-    utils::platform::windows::set_panic_hook();
-
-    #[cfg(windows)]
-    tracing_subscriber::fmt()
-        .pretty()
-        .with_ansi(false)
-        // TODO: リリース番では制限したい
-        .with_max_level(tracing::Level::TRACE)
-        // .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(utils::platform::windows::DebugOutputWriter)
-        .init();
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     tracing_subscriber::fmt()
         .pretty()
@@ -102,19 +90,13 @@ pub fn launch() {
         .with_thread_names(true)
         .init();
 
-    tracing::info!("Launching");
-
-    for x in std::env::args() {
-        tracing::debug!(?x);
-    }
+    profiler::init_profiler();
+    tracing::info!("app start");
 
     let args = LaunchArgs::parse();
     let launch_project_dir = args
         .project
         .unwrap_or_else(|| std::env::current_dir().expect("current_dir"));
-
-    profiler::init_profiler();
-    tracing::info!("app start");
 
     let (rt_sender, rt_receiver) = std::sync::mpsc::channel::<RenderMessage>();
     let fs = FileSystem::new();
