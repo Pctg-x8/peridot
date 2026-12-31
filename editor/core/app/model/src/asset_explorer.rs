@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{ApplicationAccess, ApplicationMutableAccess};
 
@@ -93,17 +93,31 @@ pub struct FileEntry {
 pub fn current_dir_entries(state: &(impl ApplicationAccess + ?Sized)) -> Vec<FileEntry> {
     let mut entries = std::fs::read_dir(current_path(state))
         .expect("read_dir")
-        .map(|e| {
+        .filter_map(|e| {
             let e = e.expect("read_dir.iter");
+            let name = e.file_name();
 
-            FileEntry {
-                name: e.file_name().into_string().expect("invalid file name"),
+            if Path::new(&name).extension().is_some_and(|x| x == "p-meta") {
+                // hide metadata files from asset explorer
+                return None;
+            }
+
+            let Some(name) = name
+                .into_string()
+                .inspect_err(|e| tracing::error!(reason = ?e, "invalid file name"))
+                .ok()
+            else {
+                return None;
+            };
+
+            Some(FileEntry {
+                name,
                 r#type: if e.metadata().is_ok_and(|e| e.is_dir()) {
                     FileEntryType::Directory
                 } else {
                     FileEntryType::File
                 },
-            }
+            })
         })
         .collect::<Vec<_>>();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
