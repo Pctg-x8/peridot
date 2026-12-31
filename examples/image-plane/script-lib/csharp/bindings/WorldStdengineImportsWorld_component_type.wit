@@ -1,0 +1,138 @@
+package peridot:peridot;
+
+interface stdengine {
+  type runtime-asset-handle = u64;
+
+  type asset-load-error = u8;
+
+  type asset-type = u64;
+
+  variant mesh-index {
+    %u16(list<u16>),
+    %u32(list<u32>),
+  }
+
+  variant mesh-vertex-semantic {
+    position(u8),
+    texcoord(u8),
+  }
+
+  enum mesh-vertex-format {
+    float2,
+    float3,
+  }
+
+  record mesh-vertex-attribute {
+    semantic: mesh-vertex-semantic,
+    format: mesh-vertex-format,
+    offset: u64,
+  }
+
+  record mesh-vertex-stream {
+    attributes: list<mesh-vertex-attribute>,
+    stride: u64,
+    data: list<u8>,
+  }
+
+  enum mesh-primitive-topology {
+    triangle-list,
+  }
+
+  record mesh {
+    index: option<mesh-index>,
+    vertex-streams: list<mesh-vertex-stream>,
+    primitive-topology: mesh-primitive-topology,
+  }
+
+  type entity-handle = u64;
+
+  record entity-camera-projection-method-perspective {
+    fov: f32,
+  }
+
+  record entity-camera-projection-method-orthographic {
+    size: f32,
+  }
+
+  record entity-camera-projection-method-ui {
+    design-width: f32,
+    design-height: f32,
+  }
+
+  enum entity-camera-screen-fitting {
+    vertical,
+    horizontal,
+    shrink,
+    enlarge,
+  }
+
+  record entity-camera-projection-method-physical {
+    focal-length: f32,
+    sensor-size: tuple<f32, f32>,
+    screen-fitting: entity-camera-screen-fitting,
+    lens-shift: tuple<f32, f32>,
+  }
+
+  variant entity-camera-projection-method {
+    perspective(entity-camera-projection-method-perspective),
+    orthographic(entity-camera-projection-method-orthographic),
+    physical(entity-camera-projection-method-physical),
+    ui(entity-camera-projection-method-ui),
+  }
+
+  variant entity-camera-output-size {
+    final-render-target,
+    custom(tuple<u32, u32>),
+  }
+
+  flags entity-camera-depth-stencil-buffer-requirement {
+    depth,
+    stencil,
+    precise-depth,
+  }
+
+  record entity-camera-data {
+    projection-method: entity-camera-projection-method,
+    min-depth: f32,
+    max-depth: f32,
+    output-size: entity-camera-output-size,
+    depth-stencil: entity-camera-depth-stencil-buffer-requirement,
+    order: s32,
+  }
+
+  load-asset: func(identifier: string, %type: asset-type) -> result<option<runtime-asset-handle>>;
+
+  create-runtime-asset-mesh: func(mesh: mesh) -> runtime-asset-handle;
+
+  create-entity: func() -> entity-handle;
+
+  entity-set-camera: func(handle: entity-handle, data: entity-camera-data);
+
+  entity-transform-get-position: func(entity: entity-handle) -> tuple<f32, f32, f32>;
+
+  entity-transform-set-position: func(entity: entity-handle, x: f32, y: f32, z: f32);
+
+  entity-transform-get-rotation: func(entity: entity-handle) -> tuple<f32, f32, f32, f32>;
+
+  entity-transform-set-rotation: func(entity: entity-handle, x: f32, y: f32, z: f32, w: f32);
+
+  entity-transform-get-scale: func(entity: entity-handle) -> tuple<f32, f32, f32>;
+
+  entity-transform-set-scale: func(entity: entity-handle, x: f32, y: f32, z: f32);
+
+  entity-set-render-data: func(entity: entity-handle, mesh: runtime-asset-handle, material: runtime-asset-handle);
+}
+
+interface debug {
+  log: func(msg: string);
+}
+
+interface time {
+  delta-time: func() -> f32;
+}
+
+world world-stdengine-imports {
+  import stdengine;
+  import debug;
+  import time;
+}

@@ -216,51 +216,62 @@ async fn main() {
     let mut frame_draining = false;
     let frame_draining_lifetime_extended: &'static mut bool =
         unsafe { &mut *core::ptr::from_mut(&mut frame_draining) };
-    let mut usercode_thread = core::pin::pin!(async move {
-        let nl = NativeLink {
-            al: AssetProvider::new(),
-            window: w.clone(),
-        };
-        let mut base = peridot::Engine::new(
-            userlib::APP_IDENTIFIER,
-            userlib::APP_VERSION,
-            nl,
-            bedrock::vk::VkPhysicalDeviceFeatures {
-                ..unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
-            },
-            (events_sender_th.clone(), events_receiver),
-            frame_timing_receiver,
-            event_queue_lifetime_extended,
-            frame_draining_lifetime_extended,
-        );
-        let ri_handler = self::input::RawInputHandler::init();
-        base.input_mut()
-            .set_nativelink(Box::new(self::input::NativeInputHandler::new(w.clone())));
-        base.post_init();
-        let _snd =
-            NativeAudioEngine::new(base.audio_mixer().clone()).expect("Initializing AudioEngine");
 
-        let mut driver = GameDriver {
-            base,
-            _snd,
-            current_size: peridot::math::Vector2(640, 480),
-            ri_handler,
-            event_sender: events_sender_th,
-        };
-        w.write()
-            .set_window_long_ptr(GWLP_USERDATA, &mut driver as *mut GameDriver as _);
+    run(
+        async move {
+            let mut base = peridot::Engine::new(
+                userlib::APP_IDENTIFIER,
+                userlib::APP_VERSION,
+                NativeLink {
+                    al: AssetProvider::new(),
+                    window: w.clone(),
+                },
+                bedrock::vk::VkPhysicalDeviceFeatures {
+                    ..unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
+                },
+                (events_sender_th.clone(), events_receiver),
+                frame_timing_receiver,
+                event_queue_lifetime_extended,
+                frame_draining_lifetime_extended,
+            );
+            let ri_handler = self::input::RawInputHandler::init();
+            base.input_mut()
+                .set_nativelink(Box::new(self::input::NativeInputHandler::new(w.clone())));
+            base.post_init();
+            let _snd = NativeAudioEngine::new(base.audio_mixer().clone())
+                .expect("Initializing AudioEngine");
 
-        userlib::game_main(&mut driver.base).await;
-    });
+            let mut driver = GameDriver {
+                base,
+                _snd,
+                current_size: peridot::math::Vector2(640, 480),
+                ri_handler,
+                event_sender: events_sender_th,
+            };
+            w.write()
+                .set_window_long_ptr(GWLP_USERDATA, &mut driver as *mut GameDriver as _);
+
+            userlib::game_main(&mut driver.base).await;
+        },
+        &mut frame_draining,
+        &event_queue,
+    );
+
+    drop(io_reactor_thread);
+}
+
+fn run(
+    usercode_task: impl Future<Output = ()> + 'static,
+    frame_draining: &mut bool,
+    event_queue: &peridot::EventQueue,
+) {
+    let mut usercode_task = core::pin::pin!(usercode_task);
     let usercode_wake_notify = Event::new(false, false).expect("usercode_waker.native.create");
+    let usercode_waker = create_waker(&usercode_wake_notify);
+    let mut usercode_ctx = core::task::Context::from_waker(&usercode_waker);
 
     // initial poll
-    let initial_terminated = usercode_thread
-        .as_mut()
-        .poll(&mut core::task::Context::from_waker(&create_waker(
-            &usercode_wake_notify,
-        )))
-        .is_ready();
+    let initial_terminated = usercode_task.as_mut().poll(&mut usercode_ctx).is_ready();
     if initial_terminated {
         tracing::warn!("usercode thread has terminated in the initial phase?");
         return;
@@ -271,7 +282,7 @@ async fn main() {
         let r = unsafe {
             MsgWaitForMultipleObjectsEx(
                 Some(&[usercode_wake_notify.handle()]),
-                if frame_draining { 0 } else { INFINITE },
+                if *frame_draining { 0 } else { INFINITE },
                 QS_ALLINPUT,
                 MWMO_INPUTAVAILABLE,
             )
@@ -282,18 +293,13 @@ async fn main() {
             break 'app;
         }
         if r == WAIT_TIMEOUT {
-            if frame_draining {
+            if *frame_draining {
                 event_queue.enqueue(peridot::Event::NextFrame);
             }
             continue;
         }
         if r.0 == WAIT_OBJECT_0.0 + 0 {
-            let terminated = usercode_thread
-                .as_mut()
-                .poll(&mut core::task::Context::from_waker(&create_waker(
-                    &usercode_wake_notify,
-                )))
-                .is_ready();
+            let terminated = usercode_task.as_mut().poll(&mut usercode_ctx).is_ready();
             if terminated {
                 tracing::info!("cradle is ongoing to shut down due to usercode thread termination");
                 break 'app;
@@ -307,13 +313,14 @@ async fn main() {
                     tracing::info!("cradle is going to shut down due to quit sysapi call");
                     break 'app;
                 }
+
                 unsafe {
                     TranslateMessage(msg.as_ptr());
                     DispatchMessageA(msg.as_ptr());
                 }
             }
 
-            if frame_draining {
+            if *frame_draining {
                 event_queue.enqueue(peridot::Event::NextFrame);
             }
             continue;
@@ -323,24 +330,14 @@ async fn main() {
     }
 
     event_queue.enqueue(peridot::Event::Shutdown);
-    loop {
-        let waker = unsafe {
-            core::task::Waker::from_raw(core::task::RawWaker::new(
-                core::ptr::null(),
-                &USERCODE_WAKER_VTABLE,
-            ))
-        };
-        if usercode_thread
-            .as_mut()
-            .poll(&mut core::task::Context::from_waker(&waker))
-            .is_ready()
-        {
-            break;
-        }
-    }
-
-    drop(io_reactor_thread);
-    drop(usercode_wake_notify);
+    let waker = unsafe {
+        core::task::Waker::from_raw(core::task::RawWaker::new(
+            core::ptr::null(),
+            &USERCODE_WAKER_VTABLE,
+        ))
+    };
+    let mut term_ctx = core::task::Context::from_waker(&waker);
+    while usercode_task.as_mut().poll(&mut term_ctx).is_pending() {}
 }
 
 extern "system" fn window_callback(w: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

@@ -21,6 +21,21 @@ use crate::{Engine, FinalRenderTarget, MaterialPropertyBlock};
 pub struct EntityHandle(pub(crate) NonZeroUsize);
 impl EntityHandle {
     #[inline(always)]
+    pub const fn expose_scripting_bridge_value(&self) -> u64 {
+        self.0.get() as u64
+    }
+
+    #[inline(always)]
+    pub const fn from_exposed_scripting_bridge_value(v: u64) -> Self {
+        Self(unsafe { NonZeroUsize::new_unchecked(v as _) })
+    }
+
+    #[inline(always)]
+    pub fn get_transform<'a>(&self, e: &'a Engine) -> &'a TransformData {
+        e.object_storage.get_transform(*self)
+    }
+
+    #[inline(always)]
     pub fn modify_transform<'a>(&self, e: &'a mut Engine) -> &'a mut TransformData {
         e.object_storage.modify_transform(*self)
     }

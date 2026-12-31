@@ -1,0 +1,24 @@
+package peridot:peridot;
+
+interface debug {
+    log: func(msg: string);
+}
+
+interface time {
+    delta-time: func() -> f32;
+}
+
+world core-exports {
+    export setup: async func();
+    export update: func();
+}
+
+world core-imports {
+    import debug;
+    import time;
+}
+
+world core {
+    include core-imports;
+    include core-exports;
+}

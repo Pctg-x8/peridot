@@ -111,6 +111,23 @@ pub enum GetResourceError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssetResourceHandle(NonZeroUsize);
 impl AssetResourceHandle {
+    #[inline(always)]
+    pub const fn expose_scripting_value(&self) -> u64 {
+        self.0.get() as _
+    }
+
+    #[inline(always)]
+    pub const unsafe fn from_exposed_scripting_value(v: u64) -> Self {
+        Self(unsafe { NonZeroUsize::new_unchecked(v as _) })
+    }
+
+    #[inline(always)]
+    pub const unsafe fn into_typed_unchecked<T: RuntimeResource>(
+        self,
+    ) -> TypedAssetResourceHandle<T> {
+        TypedAssetResourceHandle(self, core::marker::PhantomData)
+    }
+
     const fn to_array_index(self) -> usize {
         self.0.get() - 1
     }
@@ -852,6 +869,191 @@ impl RuntimeResourceSource for peridot::Primitive<peridot::VertexUV> {
                 },
             ],
             index: None,
+        }
+    }
+}
+
+pub struct RuntimeMeshConstruct {
+    pub index: Option<RuntimeMeshConstructIndexStream>,
+    pub vertex_streams: Vec<RuntimeMeshConstructVertexStream>,
+    pub primitive_topology: RuntimeMeshConstructPrimitiveTopology,
+}
+
+pub enum RuntimeMeshConstructIndexStream {
+    U16(Vec<u16>),
+    U32(Vec<u32>),
+}
+
+pub struct RuntimeMeshConstructVertexStream {
+    pub attributes: Vec<RuntimeMeshConstructVertexAttribute>,
+    pub stride: u64,
+    pub data: Vec<u8>,
+}
+
+pub struct RuntimeMeshConstructVertexAttribute {
+    pub semantic: RuntimeMeshConstructVertexSemantic,
+    pub format: RuntimeMeshConstructVertexFormat,
+    pub offset: u64,
+}
+
+pub enum RuntimeMeshConstructVertexSemantic {
+    Position(u8),
+    Texcoord(u8),
+}
+
+pub enum RuntimeMeshConstructVertexFormat {
+    Float2,
+    Float3,
+}
+
+pub enum RuntimeMeshConstructPrimitiveTopology {
+    TriangleList,
+}
+
+impl RuntimeResourceSource for RuntimeMeshConstruct {
+    type Resource = RuntimeMesh;
+
+    fn build_resource(
+        self,
+        engine: &mut peridot::Engine<impl peridot::NativeLinker>,
+        mm: &mut peridot_memory_manager::MemoryManager,
+    ) -> Self::Resource {
+        let vertex_count = match self.index {
+            Some(RuntimeMeshConstructIndexStream::U16(ref xs)) => xs.len() as u32,
+            Some(RuntimeMeshConstructIndexStream::U32(ref xs)) => xs.len() as u32,
+            None => self
+                .vertex_streams
+                .first()
+                .map_or(0, |vs| (vs.data.len() as u64 / vs.stride) as u32),
+        };
+
+        // TODO: batch resource creation/uploading
+        let mut prealloc = peridot::BufferPrealloc::new(engine.graphics());
+        let mut vertex_stream_offsets = Vec::with_capacity(self.vertex_streams.len());
+        for vs in self.vertex_streams.iter() {
+            vertex_stream_offsets
+                .push(prealloc.add(peridot::BufferContent::Vertex(vs.data.len() as _, 16)));
+        }
+        let index_stream_offset = match self.index {
+            Some(RuntimeMeshConstructIndexStream::U16(ref xs)) => {
+                Some(prealloc.add(peridot::BufferContent::indices::<u16>(xs.len())))
+            }
+            Some(RuntimeMeshConstructIndexStream::U32(ref xs)) => {
+                Some(prealloc.add(peridot::BufferContent::indices::<u32>(xs.len())))
+            }
+            None => None,
+        };
+        let buffer_size = prealloc.total_size();
+        let device_buffer = mm
+            .allocate_device_local_buffer(
+                engine.graphics().device(),
+                prealloc
+                    .build_desc()
+                    .with_usage(br::BufferUsage::TRANSFER_DEST),
+            )
+            .expect("buffer.device.alloc");
+        let mut upload_buffer = mm
+            .allocate_upload_buffer(
+                engine.graphics().device(),
+                prealloc.build_desc_custom_usage(br::BufferUsage::TRANSFER_SRC),
+            )
+            .expect("buffer.upload.create");
+        upload_buffer
+            .guard_map(peridot_memory_manager::BufferMapMode::Write, |p| {
+                for (vs, &o) in self.vertex_streams.iter().zip(vertex_stream_offsets.iter()) {
+                    unsafe {
+                        p.ptr().byte_add(o as _).copy_from_nonoverlapping(core::ptr::NonNull::new_unchecked(vs.data.as_ptr().cast_mut()), vs.data.len());
+                    }
+                }
+
+                match self.index {
+                    Some(RuntimeMeshConstructIndexStream::U16(ref xs)) => unsafe {
+                        p.ptr().byte_add(index_stream_offset.expect("index offset not generated?") as _).cast::<u16>().copy_from_nonoverlapping(core::ptr::NonNull::new_unchecked(xs.as_ptr().cast_mut()), xs.len());
+                    },
+                    Some(RuntimeMeshConstructIndexStream::U32(ref xs)) => unsafe {
+                        p.ptr().byte_add(index_stream_offset.expect("index offset not generated?") as _).cast::<u32>().copy_from_nonoverlapping(core::ptr::NonNull::new_unchecked(xs.as_ptr().cast_mut()), xs.len());
+                    }
+                    None => ()
+                }
+            })
+            .expect("buffer.upload.write");
+        engine
+            .submit_commands(|rec| {
+                rec.copy_buffer(
+                    &upload_buffer,
+                    &device_buffer,
+                    &[br::BufferCopy::mirror(0, buffer_size)],
+                )
+                .pipeline_barrier(
+                    br::PipelineStageFlags::TRANSFER,
+                    br::PipelineStageFlags::VERTEX_INPUT,
+                    0,
+                    &[br::MemoryBarrier::new(
+                        br::AccessFlags::TRANSFER.write,
+                        br::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                    )],
+                    &[],
+                    &[],
+                )
+            })
+            .expect("upload.gfx_command");
+
+        RuntimeMesh {
+            gfx_resource: device_buffer,
+            topology: match self.primitive_topology {
+                RuntimeMeshConstructPrimitiveTopology::TriangleList => {
+                    peridot_mesh::PrimitiveTopology::Triangles
+                }
+            },
+            vertex_count,
+            vertex_streams: self
+                .vertex_streams
+                .into_iter()
+                .zip(vertex_stream_offsets)
+                .map(|(vs, o)| RuntimeMeshVertexStream {
+                    buffer_offset: o,
+                    buffer_stride: vs.stride as _,
+                    attributes: vs
+                        .attributes
+                        .into_iter()
+                        .map(|a| {
+                            (
+                                match a.semantic {
+                                    RuntimeMeshConstructVertexSemantic::Position(_) => {
+                                        peridot_mesh::Attribute::Position
+                                    }
+                                    RuntimeMeshConstructVertexSemantic::Texcoord(n) => {
+                                        peridot_mesh::Attribute::Texcoord(n)
+                                    }
+                                },
+                                peridot_mesh::AttributeData {
+                                    offset: a.offset as _,
+                                    element_type: match a.format {
+                                        RuntimeMeshConstructVertexFormat::Float2 => {
+                                            peridot_mesh::BufferElementType::Float2
+                                        }
+                                        RuntimeMeshConstructVertexFormat::Float3 => {
+                                            peridot_mesh::BufferElementType::Float3
+                                        }
+                                    },
+                                },
+                            )
+                        })
+                        .collect(),
+                })
+                .collect(),
+            index: self.index.map(|x| match x {
+                RuntimeMeshConstructIndexStream::U16(xs) => RuntimeMeshIndexStream {
+                    buffer_offset: index_stream_offset.expect("index stream not allocated"),
+                    r#type: peridot_mesh::IndexType::UInt16,
+                    count: xs.len() as _,
+                },
+                RuntimeMeshConstructIndexStream::U32(xs) => RuntimeMeshIndexStream {
+                    buffer_offset: index_stream_offset.expect("index stream not allocated"),
+                    r#type: peridot_mesh::IndexType::UInt32,
+                    count: xs.len() as _,
+                },
+            }),
         }
     }
 }
