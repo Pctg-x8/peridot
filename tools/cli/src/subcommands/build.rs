@@ -89,8 +89,9 @@ impl Args {
         }
     }
 
+    #[inline(always)]
     pub fn project_config_path(&self) -> PathBuf {
-        self.userlib_path.join("peridot.toml")
+        Project::locate_file(&self.userlib_path)
     }
 }
 

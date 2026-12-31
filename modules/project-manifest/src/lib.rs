@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct Project {
@@ -54,5 +57,15 @@ impl Project {
     #[inline(always)]
     pub fn serialize(&self) -> Result<String, toml::ser::Error> {
         toml::to_string_pretty(self)
+    }
+
+    #[inline(always)]
+    pub fn from_str(str: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(str)
+    }
+
+    #[inline(always)]
+    pub fn locate_file(project_dir: impl AsRef<Path>) -> PathBuf {
+        project_dir.as_ref().join("peridot.toml")
     }
 }

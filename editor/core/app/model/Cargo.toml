@@ -7,3 +7,5 @@ edition = "2024"
 [dependencies]
 peridot-marble-editor-shared.path = "../shared"
 peridot-math.path = "../../../../modules/math"
+peridot-project-manifest = { path = "../../../../modules/project-manifest" }
+tracing = "0.1"
