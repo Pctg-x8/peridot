@@ -24,87 +24,17 @@ use crate::{
 
 pub mod animation;
 pub use self::animation::*;
+mod shader_data;
+pub use self::shader_data::CompositeStreamingData;
+use self::shader_data::*;
 
 pub const BLUR_SAMPLE_STEPS: usize = 4;
-
-#[repr(C)]
-pub struct CompositeInstanceData {
-    /// scale_x(width), scale_y(height), translate_x(left), translate_y(top)
-    pub pos_st: [f32; 4],
-    pub uv_st: [f32; 4],
-    pub position_modifier_matrix: Matrix4F32,
-    /// left, top, right, bottom (pixels from edge)
-    pub slice_borders: [f32; 4],
-    // float param1: float4 packed
-    pub tex_size_pixels: [f32; 2],
-    pub composite_mode: f32,
-    pub opacity: f32,
-    // float param1 end
-    pub color_tint: [f32; 4],
-    /// lt, rt, lb, rb (in pixels)
-    pub corner_radius_x: [f32; 4],
-    /// lt, rt, lb, rb (in pixels)
-    pub corner_radius_y: [f32; 4],
-    pub border_color: [f32; 4],
-    pub border_thickness: f32,
-    pub softedge: f32,
-    pub gradient_data_index: f32,
-    pub source_texture_index: f32,
-    pub border_break_pattern: [f32; 2],
-    pub texture_mapping_mode: f32,
-    pub _padding: f32,
-}
-
-#[repr(C)]
-pub struct GradientData {
-    pub start_color: [f32; 4],
-    pub end_color: [f32; 4],
-    pub params: [f32; 4],
-}
-
-#[repr(C)]
-struct CompositePushConstants {
-    screen_x_pixels: f32,
-    screen_y_pixels: f32,
-    _padding: [f32; 2],
-    rect_mask: ClipUVRect,
-}
-
-#[repr(C)]
-#[derive(Clone)]
-struct ClipUVRect {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-    left_softness: f32,
-    top_softness: f32,
-    right_softness: f32,
-    bottom_softness: f32,
-}
-impl ClipUVRect {
-    const CLEAR: Self = Self {
-        left: 0.0,
-        top: 0.0,
-        right: 1.0,
-        bottom: 1.0,
-        left_softness: 0.0,
-        top_softness: 0.0,
-        right_softness: 0.0,
-        bottom_softness: 0.0,
-    };
-}
 
 pub const COMPOSITE_PUSH_CONSTANT_RANGES: &'static [br::PushConstantRange] =
     &[br::PushConstantRange::for_type::<CompositePushConstants>(
         br::vk::VK_SHADER_STAGE_ALL_GRAPHICS,
         0,
     )];
-
-#[repr(C)]
-pub struct CompositeStreamingData {
-    pub current_sec: f32,
-}
 
 impl Lerp for f32 {
     #[inline(always)]
