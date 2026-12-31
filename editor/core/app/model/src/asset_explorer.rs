@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{ApplicationAccess, ApplicationMutableAccess};
 
@@ -32,7 +32,7 @@ pub fn move_dir_by_breadcumb_index(
 pub fn breadcumb_next_directory_list(
     state: &(impl ApplicationAccess + ?Sized),
     index: usize,
-) -> impl Iterator<Item = String> {
+) -> Vec<String> {
     let app = state.application();
     let base_dir = app
         .asset_explorer
@@ -42,7 +42,7 @@ pub fn breadcumb_next_directory_list(
         .take(index)
         .fold(app.project.root_dir.clone(), |a, b| a.join(b));
 
-    std::fs::read_dir(base_dir)
+    let mut candidates = std::fs::read_dir(base_dir)
         .expect("read_dir")
         .filter_map(|e| {
             let e = e.expect("read_dir.element");
@@ -53,6 +53,9 @@ pub fn breadcumb_next_directory_list(
                 None
             }
         })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates
 }
 
 pub fn move_dir_by_breadcumb_index_and_next_directory(
@@ -87,23 +90,38 @@ pub struct FileEntry {
     pub r#type: FileEntryType,
 }
 
-pub fn current_dir_entries(
-    state: &(impl ApplicationAccess + ?Sized),
-) -> impl Iterator<Item = FileEntry> {
-    std::fs::read_dir(current_path(state))
+pub fn current_dir_entries(state: &(impl ApplicationAccess + ?Sized)) -> Vec<FileEntry> {
+    let mut entries = std::fs::read_dir(current_path(state))
         .expect("read_dir")
-        .map(|e| {
+        .filter_map(|e| {
             let e = e.expect("read_dir.iter");
+            let name = e.file_name();
 
-            FileEntry {
-                name: e.file_name().into_string().expect("invalid file name"),
+            if Path::new(&name).extension().is_some_and(|x| x == "p-meta") {
+                // hide metadata files from asset explorer
+                return None;
+            }
+
+            let Some(name) = name
+                .into_string()
+                .inspect_err(|e| tracing::error!(reason = ?e, "invalid file name"))
+                .ok()
+            else {
+                return None;
+            };
+
+            Some(FileEntry {
+                name,
                 r#type: if e.metadata().is_ok_and(|e| e.is_dir()) {
                     FileEntryType::Directory
                 } else {
                     FileEntryType::File
                 },
-            }
+            })
         })
+        .collect::<Vec<_>>();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
 }
 
 pub fn interact(state: &mut (impl ApplicationMutableAccess + ?Sized), e: &FileEntry) {

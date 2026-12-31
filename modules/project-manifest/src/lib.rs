@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct Project {
@@ -10,8 +13,8 @@ pub struct Project {
     pub features: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub engine_features: Vec<String>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub platform: HashMap<String, PlatformOverrides>,
+    #[serde(default, skip_serializing_if = "PlatformOverrideMap::is_empty")]
+    pub platform: PlatformOverrideMap,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -22,10 +25,10 @@ pub struct PlatformOverrides {
     pub engine_features: Option<Vec<String>>,
 }
 
+pub type PlatformOverrideMap = HashMap<String, PlatformOverrides>;
+
 pub struct PlatformConfiguration<'s> {
     pub app_package_id: &'s str,
-    pub title: Option<&'s str>,
-    pub entry_fn_name: Option<&'s str>,
     pub asset_dir: Option<&'s std::path::Path>,
     pub features: &'s [String],
     pub engine_features: &'s [String],
@@ -38,9 +41,7 @@ impl Project {
         PlatformConfiguration {
             app_package_id: overrides
                 .and_then(|o| o.app_package_id.as_deref())
-                .unwrap_or(&self.app_package_id as &str),
-            title: self.title.as_deref(),
-            entry_fn_name: self.entry_fn_name.as_deref(),
+                .unwrap_or(self.app_package_id.as_str()),
             asset_dir: overrides
                 .and_then(|o| o.asset_dir.as_deref())
                 .or(self.asset_dir.as_deref()),
@@ -56,5 +57,15 @@ impl Project {
     #[inline(always)]
     pub fn serialize(&self) -> Result<String, toml::ser::Error> {
         toml::to_string_pretty(self)
+    }
+
+    #[inline(always)]
+    pub fn from_str(str: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(str)
+    }
+
+    #[inline(always)]
+    pub fn locate_file(project_dir: impl AsRef<Path>) -> PathBuf {
+        project_dir.as_ref().join("peridot.toml")
     }
 }

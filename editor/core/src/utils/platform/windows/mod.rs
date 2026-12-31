@@ -1,34 +1,17 @@
 mod extensions;
-mod log_writer;
 
 use std::path::PathBuf;
 
-use windows::{
-    Win32::{
-        Foundation::{HINSTANCE, HWND},
-        System::{Diagnostics::Debug::OutputDebugStringA, LibraryLoader::GetModuleHandleW},
-        UI::WindowsAndMessaging::{
-            FindWindowExW, GCW_ATOM, GetClassLongW, RegisterClassExW, WNDCLASSEXW,
-        },
+use windows::Win32::{
+    Foundation::{HINSTANCE, HWND},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::WindowsAndMessaging::{
+        FindWindowExW, GCW_ATOM, GetClassLongW, RegisterClassExW, WNDCLASSEXW,
     },
-    core::PCSTR,
 };
 use windows_core::{HSTRING, PCWSTR};
 
 pub use self::extensions::*;
-pub use self::log_writer::DebugOutputWriter;
-
-pub fn set_panic_hook() {
-    std::panic::set_hook(Box::new(|panic| unsafe {
-        let panic_msg = match std::ffi::CString::new(panic.to_string()) {
-            Ok(x) => x,
-            Err(_) => c"<<Could not convert panic message!>>".into(),
-        };
-
-        OutputDebugStringA(PCSTR(panic_msg.as_ptr().cast()));
-        std::process::abort();
-    }));
-}
 
 #[inline(always)]
 pub fn current_instance_handle() -> HINSTANCE {

@@ -11,6 +11,14 @@ let logger = Logger()
 let filesystemCacheDir = URL.cachesDirectory.path.utf8CString
 let filesystemPersistStateDir = URL.applicationSupportDirectory.path.utf8CString
 
+let filesystemLogsDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("Logs", isDirectory: true)
+    .appendingPathComponent("peridot", isDirectory: true).absoluteURL.path.utf8CString
+@_cdecl("fs_logs_dir_path")
+func logsDirPath() -> UnsafePointer<CChar> {
+    filesystemLogsDir.withUnsafeBufferPointer { $0.baseAddress! }
+}
+
 let menu = NSMenu()
 let appMenu = NSMenu(title: "Peridot Marble Editor")
 let quitMenuItem = appMenu.addItem(

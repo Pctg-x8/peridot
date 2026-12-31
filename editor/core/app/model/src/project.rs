@@ -1,6 +1,8 @@
 //! Opening Project Data
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use peridot_project_manifest::Project;
 
 use crate::ApplicationAccess;
 
@@ -9,12 +11,31 @@ pub(super) struct State {
     pub(super) root_dir: PathBuf,
 }
 impl State {
-    pub(super) fn new() -> Self {
-        // TODO: このあたり外部から与えて直接初期化できるようにしたいかも
+    pub(super) fn new(root_dir: PathBuf) -> Self {
+        let project_manifest = Self::try_load_project_manifest(&root_dir);
+
         Self {
-            name: "New Project".into(),
-            root_dir: std::env::current_dir().expect("current_dir"),
+            name: project_manifest
+                .as_ref()
+                .map_or("Unknown Project", |m| {
+                    m.title.as_deref().unwrap_or("Unnamed Project")
+                })
+                .into(),
+            root_dir,
         }
+    }
+
+    #[tracing::instrument(fields(project_dir = %project_dir.as_ref().display()))]
+    fn try_load_project_manifest(project_dir: impl AsRef<Path>) -> Option<Project> {
+        let content = std::fs::read_to_string(Project::locate_file(project_dir))
+            .inspect_err(|e| tracing::error!(reason = %e, "Failed to read the project manifest"))
+            .ok()?;
+
+        Project::from_str(&content)
+            .inspect_err(
+                |e| tracing::error!(reason = %e, "Failed to deserialize the project manifest"),
+            )
+            .ok()
     }
 }
 

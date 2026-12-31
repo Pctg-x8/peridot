@@ -1,7 +1,6 @@
-use crate::{
-    platform::Platform,
-    project::{PlatformConfiguration, Project},
-};
+use peridot_project_manifest::{PlatformConfiguration, Project};
+
+use crate::platform::Platform;
 use std::path::PathBuf;
 
 /// Builds an game
@@ -43,12 +42,13 @@ pub struct Args {
 impl Args {
     pub fn to_build_options<'s>(
         &'s self,
-        project_config: &PlatformConfiguration<'s>,
+        project_config: &'s Project,
+        project_platform_config: &PlatformConfiguration<'s>,
     ) -> crate::platform::BuildOptions<'s> {
         let mut engine_features: Vec<_> = self
             .engine_feature
             .as_deref()
-            .unwrap_or(project_config.engine_features)
+            .unwrap_or(project_platform_config.engine_features)
             .iter()
             .map(|s| s as &str)
             .collect();
@@ -61,7 +61,7 @@ impl Args {
             features: self
                 .feature
                 .as_deref()
-                .unwrap_or(project_config.features)
+                .unwrap_or(project_platform_config.features)
                 .iter()
                 .map(|s| s as &str)
                 .collect(),
@@ -71,26 +71,27 @@ impl Args {
                 .asset_directory
                 .as_deref()
                 .map(std::borrow::Cow::Borrowed)
-                .or(project_config
+                .or(project_platform_config
                     .asset_dir
                     .map(|p| std::borrow::Cow::Owned(self.userlib_path.join(p)))),
             entry_fn_name: self
                 .entry_ty_name
                 .as_deref()
-                .or(project_config.entry_fn_name)
+                .or(project_config.entry_fn_name.as_deref())
                 .unwrap_or("game_main"),
             appid: self
                 .app_package_id
                 .as_deref()
-                .unwrap_or(project_config.app_package_id),
+                .unwrap_or(project_config.app_package_id.as_str()),
             fast_build: self.fast_build,
             release: self.release,
             rebuild_runtime_assets: self.rebuild_runtime_assets,
         }
     }
 
+    #[inline(always)]
     pub fn project_config_path(&self) -> PathBuf {
-        self.userlib_path.join("peridot.toml")
+        Project::locate_file(&self.userlib_path)
     }
 }
 
@@ -123,9 +124,9 @@ pub fn run(mut args: BuildArgs) {
     }
 
     for p in &args.base.platform {
-        let project_config = project.resolve_config(p.identifier());
-        let options = args.base.to_build_options(&project_config);
-        p.build(&options, &project_config, build_mode);
+        let platform_config = project.resolve_config(p.identifier());
+        let options = args.base.to_build_options(&project, &platform_config);
+        p.build(&options, &project, build_mode);
     }
 }
 
@@ -143,9 +144,9 @@ pub fn run_check(mut args: Args) {
     }
 
     for p in &args.platform {
-        let project_config = project.resolve_config(p.identifier());
-        let options = args.to_build_options(&project_config);
-        p.build(&options, &project_config, BuildMode::Check);
+        let platform_config = project.resolve_config(p.identifier());
+        let options = args.to_build_options(&project, &platform_config);
+        p.build(&options, &project, BuildMode::Check);
     }
 }
 
@@ -163,9 +164,9 @@ pub fn run_test(mut args: Args) {
     }
 
     for p in &args.platform {
-        let project_config = project.resolve_config(p.identifier());
-        let options = args.to_build_options(&project_config);
-        p.build(&options, &project_config, BuildMode::Test);
+        let platform_config = project.resolve_config(p.identifier());
+        let options = args.to_build_options(&project, &platform_config);
+        p.build(&options, &project, BuildMode::Test);
     }
 }
 

@@ -224,7 +224,7 @@ impl HitTestTreeActionHandler for EventHandler {
         &self,
         sender: HitTestTreeRef,
         data: crate::DragData,
-        offer_flags: crate::input::hittest::DragDropFlags,
+        _offer_flags: crate::input::hittest::DragDropFlags,
     ) {
         if self
             .fill_container_view_ht_root
@@ -587,8 +587,7 @@ impl HitTestTreeActionHandler for PathNavigatorViewEntity {
         for (n, e) in self.breadcumb_arrows.borrow().iter().enumerate() {
             if e.ht_root == sender {
                 let next_dir_names =
-                    model::asset_explorer::breadcumb_next_directory_list(context, n)
-                        .collect::<Vec<_>>();
+                    model::asset_explorer::breadcumb_next_directory_list(context, n);
                 tracing::debug!(?next_dir_names);
                 let (x, y, _, h, _) = context.ht_manager.compute_global_rect_autoroot(sender);
                 context.request_open_menu(MenuOpenRequest {
@@ -851,30 +850,34 @@ impl View for FileListView {
                     let mut line_max_height = 0.0;
                     let mut top_offset = 0.0;
                     entity.elements.borrow_mut().extend(
-                        model::asset_explorer::current_dir_entries(ctx.application).map(|e| {
-                            if left_offset + TiledElementSubView::ITEM_WIDTH >= layout_rect.width {
-                                // wrap
-                                left_offset = 0.0;
-                                top_offset += core::mem::replace(&mut line_max_height, 0.0);
-                            }
+                        model::asset_explorer::current_dir_entries(ctx.application)
+                            .into_iter()
+                            .map(|e| {
+                                if left_offset + TiledElementSubView::ITEM_WIDTH
+                                    >= layout_rect.width
+                                {
+                                    // wrap
+                                    left_offset = 0.0;
+                                    top_offset += core::mem::replace(&mut line_max_height, 0.0);
+                                }
 
-                            let element = TiledElementSubView::new(
-                                ctx.composite_tree,
-                                ctx.ht_manager,
-                                ctx.system_link,
-                                e,
-                                Point::new_logical(left_offset, top_offset),
-                            );
-                            ctx.composite_tree
-                                .add_child(entity.ct_root, element.ct_root);
-                            ctx.ht_manager.add_child(entity.ht_root, element.ht_root);
-                            ctx.ht_manager.set_action_handler(element.ht_root, entity);
+                                let element = TiledElementSubView::new(
+                                    ctx.composite_tree,
+                                    ctx.ht_manager,
+                                    ctx.system_link,
+                                    e,
+                                    Point::new_logical(left_offset, top_offset),
+                                );
+                                ctx.composite_tree
+                                    .add_child(entity.ct_root, element.ct_root);
+                                ctx.ht_manager.add_child(entity.ht_root, element.ht_root);
+                                ctx.ht_manager.set_action_handler(element.ht_root, entity);
 
-                            left_offset += TiledElementSubView::ITEM_WIDTH;
-                            line_max_height = line_max_height.max(element.height);
+                                left_offset += TiledElementSubView::ITEM_WIDTH;
+                                line_max_height = line_max_height.max(element.height);
 
-                            element
-                        }),
+                                element
+                            }),
                     );
                 } else {
                     // relayout only
@@ -913,6 +916,7 @@ impl View for FileListView {
                 let mut line_max_height = 0.0;
                 let mut top_offset = 0.0;
                 let elements = model::asset_explorer::current_dir_entries(ctx.application)
+                    .into_iter()
                     .map(|e| {
                         if left_offset + TiledElementSubView::ITEM_WIDTH >= layout_rect.width {
                             // wrap
