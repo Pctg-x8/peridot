@@ -32,7 +32,7 @@ pub fn move_dir_by_breadcumb_index(
 pub fn breadcumb_next_directory_list(
     state: &(impl ApplicationAccess + ?Sized),
     index: usize,
-) -> impl Iterator<Item = String> {
+) -> Vec<String> {
     let app = state.application();
     let base_dir = app
         .asset_explorer
@@ -42,7 +42,7 @@ pub fn breadcumb_next_directory_list(
         .take(index)
         .fold(app.project.root_dir.clone(), |a, b| a.join(b));
 
-    std::fs::read_dir(base_dir)
+    let mut candidates = std::fs::read_dir(base_dir)
         .expect("read_dir")
         .filter_map(|e| {
             let e = e.expect("read_dir.element");
@@ -53,6 +53,9 @@ pub fn breadcumb_next_directory_list(
                 None
             }
         })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates
 }
 
 pub fn move_dir_by_breadcumb_index_and_next_directory(
@@ -87,10 +90,8 @@ pub struct FileEntry {
     pub r#type: FileEntryType,
 }
 
-pub fn current_dir_entries(
-    state: &(impl ApplicationAccess + ?Sized),
-) -> impl Iterator<Item = FileEntry> {
-    std::fs::read_dir(current_path(state))
+pub fn current_dir_entries(state: &(impl ApplicationAccess + ?Sized)) -> Vec<FileEntry> {
+    let mut entries = std::fs::read_dir(current_path(state))
         .expect("read_dir")
         .map(|e| {
             let e = e.expect("read_dir.iter");
@@ -104,6 +105,9 @@ pub fn current_dir_entries(
                 },
             }
         })
+        .collect::<Vec<_>>();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
 }
 
 pub fn interact(state: &mut (impl ApplicationMutableAccess + ?Sized), e: &FileEntry) {
