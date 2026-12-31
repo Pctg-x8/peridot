@@ -1,7 +1,14 @@
-use std::{cell::RefCell, thread::Thread};
+use std::{
+    cell::RefCell,
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+    sync::Mutex,
+    thread::Thread,
+};
 
 use time::OffsetDateTime;
-use tracing::{Event, Level, Subscriber};
+use tracing::{Event, Level, Subscriber, subscriber::DefaultGuard};
 use tracing_subscriber::{
     Layer,
     fmt::{FormatFields, format::DefaultFields},
@@ -10,14 +17,54 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
-pub fn init() {
-    tracing_subscriber::registry()
-        .with(LogLayer)
+pub fn init() -> DefaultGuard {
+    let drop_guard = tracing_subscriber::registry()
+        .with(LogLayer {
+            fs: LogFile::try_init().map(Mutex::new),
+        })
         .with(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+        .set_default();
+
+    std::panic::set_hook(Box::new(|info| {
+        tracing::error!(?info, stack = ?std::backtrace::Backtrace::capture(), "application has panicked!");
+    }));
+
+    drop_guard
 }
 
-struct LogLayer;
+struct LogFile(BufWriter<File>);
+impl LogFile {
+    fn try_init() -> Option<Self> {
+        let fs_log_file_dir = Path::new(
+            unsafe { core::ffi::CStr::from_ptr(fs_logs_dir_path().cast()) }
+                .to_str()
+                .inspect_err(|_| unsafe {
+                    ni_log_err(c"invalid utf-8 sequence in a path".as_ptr().cast())
+                })
+                .ok()?,
+        );
+        if let Err(_) = std::fs::create_dir_all(&fs_log_file_dir) {
+            unsafe {
+                ni_log_err(c"create_dir_all failed".as_ptr().cast());
+            }
+            return None;
+        }
+
+        Some(Self(BufWriter::new(
+            File::options()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(fs_log_file_dir.join("editor.log"))
+                .inspect_err(|_| unsafe { ni_log_err(c"failed to open file".as_ptr().cast()) })
+                .ok()?,
+        )))
+    }
+}
+
+struct LogLayer {
+    fs: Option<Mutex<LogFile>>,
+}
 impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for LogLayer {
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         thread_local! {
@@ -45,6 +92,26 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for LogLayer {
                     &Level::INFO => unsafe { ni_log_info(buf.as_ptr()) },
                     &Level::DEBUG => unsafe { ni_log_debug(buf.as_ptr()) },
                     _ => unsafe { ni_log_trace(buf.as_ptr()) },
+                }
+
+                if let Some(ref fs) = self.fs {
+                    let mut fs = fs.lock().expect("poisoned");
+                    if let Err(_) = fs.0.write_all(&buf.as_bytes()[..buf.len() - 1]) {
+                        unsafe {
+                            ni_log_err(c"Failed to write fs log".as_ptr().cast());
+                        }
+                    }
+                    if let Err(_) = fs.0.write_all(b"\n\n") {
+                        unsafe {
+                            ni_log_err(c"Failed to write fs log".as_ptr().cast());
+                        }
+                    }
+
+                    if let Err(_) = fs.0.flush() {
+                        unsafe {
+                            ni_log_err(c"Failed to flush fs log".as_ptr().cast());
+                        }
+                    }
                 }
             }
 
@@ -170,4 +237,6 @@ unsafe extern "C" {
     fn ni_log_info(msg: *const u8);
     fn ni_log_debug(msg: *const u8);
     fn ni_log_trace(msg: *const u8);
+
+    fn fs_logs_dir_path() -> *const u8;
 }

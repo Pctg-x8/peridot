@@ -11,15 +11,22 @@ mod spinlock;
 pub use profiler_attr::*;
 
 #[repr(align(16))]
-struct ProfilerInstanceMemRgn([u8; size_of::<Profiler>()]);
+struct ProfilerInstanceMemRgn([u8; size_of::<Profiler>() + 1]);
 static mut PROFILER_INSTANCE: ProfilerInstanceMemRgn = ProfilerInstanceMemRgn([0; _]);
 #[inline(always)]
 pub const fn profiler() -> &'static Profiler {
     unsafe { &*(&raw const PROFILER_INSTANCE.0).cast::<Profiler>() }
 }
+pub const fn is_profiler_active() -> bool {
+    unsafe { PROFILER_INSTANCE.0[size_of::<Profiler>()] != 0 }
+}
 
-pub fn init_profiler() {
-    std::fs::create_dir_all(".profile-data").expect("create_dir_all");
+pub fn init_profiler() -> bool {
+    if let Err(e) = std::fs::create_dir_all(".profile-data") {
+        tracing::error!(reason = %e, "create_dir_all");
+        return false;
+    }
+
     let file = std::fs::File::create(
         &time::OffsetDateTime::now_utc()
             .format(
@@ -66,8 +73,14 @@ pub fn init_profiler() {
                 ][..],
             )
             .expect("time.format"),
-    )
-    .expect("file.create");
+    );
+    let file = match file {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::error!(reason = %e, "file.create");
+            return false;
+        }
+    };
 
     #[cfg(target_os = "linux")]
     match self::platform::StatMFile::open() {
@@ -75,7 +88,8 @@ pub fn init_profiler() {
             SELF_STATM = x;
         },
         Err(e) => {
-            panic!("cannot open statm: {e}");
+            tracing::error!(reason = %e, "cannot open statm");
+            return false;
         }
     }
 
@@ -83,10 +97,20 @@ pub fn init_profiler() {
         (&raw mut PROFILER_INSTANCE.0)
             .cast::<Profiler>()
             .write(Profiler::new(file));
+        (&raw mut PROFILER_INSTANCE.0)
+            .byte_add(size_of::<Profiler>())
+            .cast::<u8>()
+            .write(1);
     }
+
+    true
 }
 
 pub fn fini_profiler() {
+    if !is_profiler_active() {
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     drop(unsafe {
         core::mem::replace(
@@ -99,6 +123,7 @@ pub fn fini_profiler() {
         (&raw mut PROFILER_INSTANCE.0)
             .cast::<Profiler>()
             .drop_in_place();
+        (&raw mut PROFILER_INSTANCE.0).write([0u8; size_of::<Profiler>() + 1]);
     }
 }
 
@@ -433,7 +458,9 @@ macro_rules! event {
 #[macro_export]
 macro_rules! emit {
     ($marker: expr) => {
-        $crate::profiler().emit_event(&$marker);
+        if $crate::is_profiler_active() {
+            $crate::profiler().emit_event(&$marker);
+        }
     };
 }
 
@@ -470,10 +497,16 @@ macro_rules! section {
 #[macro_export]
 macro_rules! begin {
     ($section_id: ident = $marker: expr) => {
-        let $section_id = $crate::profiler().emit_section_begin(&$marker);
+        let $section_id = if $crate::is_profiler_active() {
+            $crate::profiler().emit_section_begin(&$marker)
+        } else {
+            0
+        };
     };
     ($section_id: ident = $marker: expr, str $s: expr) => {
-        let $section_id = $crate::profiler().emit_section_begin_with_str(&$marker, $s);
+        if $crate::is_profiler_active() {
+            let $section_id = $crate::profiler().emit_section_begin_with_str(&$marker, $s);
+        }
     };
 }
 
@@ -487,7 +520,9 @@ macro_rules! begin {
 #[macro_export]
 macro_rules! end {
     ($section_id: expr) => {
-        $crate::profiler().emit_section_end($section_id);
+        if $crate::is_profiler_active() {
+            $crate::profiler().emit_section_end($section_id);
+        }
     };
 }
 
@@ -502,7 +537,9 @@ pub struct SectionScope(pub u64);
 impl Drop for SectionScope {
     #[inline(always)]
     fn drop(&mut self) {
-        profiler().emit_section_end(self.0);
+        if is_profiler_active() {
+            profiler().emit_section_end(self.0);
+        }
     }
 }
 
@@ -510,21 +547,35 @@ impl Drop for SectionScope {
 #[macro_export]
 macro_rules! scope {
     ($name: ident = $marker: expr) => {
-        let $name = $crate::SectionScope($crate::profiler().emit_section_begin(&$marker));
+        let $name = $crate::SectionScope(if $crate::is_profiler_active() {
+            $crate::profiler().emit_section_begin(&$marker)
+        } else {
+            0
+        });
     };
     ($name: ident = $marker: expr, str $s: expr) => {
-        let $name =
-            $crate::SectionScope($crate::profiler().emit_section_begin_with_str(&$marker, $s));
+        let $name = $crate::SectionScope(if $crate::is_profiler_active() {
+            $crate::profiler().emit_section_begin_with_str(&$marker, $s)
+        } else {
+            0
+        });
     };
     (drop $name: ident) => {
         drop($name);
     };
     ($marker: expr) => {
-        let _scope = $crate::SectionScope($crate::profiler().emit_section_begin(&$marker));
+        let _scope = $crate::SectionScope(if $crate::is_profiler_active() {
+            $crate::profiler().emit_section_begin(&$marker)
+        } else {
+            0
+        });
     };
     ($marker: expr, str $s: expr) => {
-        let _scope =
-            $crate::SectionScope($crate::profiler().emit_section_begin_with_str(&$marker, $s));
+        let _scope = $crate::SectionScope(if $crate::is_profiler_active() {
+            $crate::profiler().emit_section_begin_with_str(&$marker, $s)
+        } else {
+            0
+        });
     };
 }
 
@@ -550,7 +601,9 @@ macro_rules! wrap {
 #[macro_export]
 macro_rules! sample_memory {
     () => {{
-        $crate::profiler().emit_memory_stats();
+        if $crate::is_profiler_active() {
+            $crate::profiler().emit_memory_stats();
+        }
     }};
 }
 

@@ -102,6 +102,8 @@ pub fn launch() {
         .with_thread_names(true)
         .init();
 
+    tracing::info!("Launching");
+
     for x in std::env::args() {
         tracing::debug!(?x);
     }
