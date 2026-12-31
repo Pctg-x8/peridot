@@ -10,9 +10,8 @@ use crate::{
     },
     platform::WindowHandleBase,
     rendering::composite::{
-        AnimatableColor, AnimatableFloat, AnimationCurve, Border, CompositeMode, CompositeRect,
-        CompositeRectScaleFactor, CompositeTree, CompositeTreeRef, CornerRadius,
-        FloatAnimationTemplate,
+        AnimatableValue, AnimationCurve, AnimationTemplate, Border, CompositeMode, CompositeRect,
+        CompositeRectScaleFactor, CompositeTree, CompositeTreeRef, CornerRadius, RGBAColor,
     },
     uicore::{
         RenderContext, TeardownContext, View, ViewConstructor, ViewIdentifier, ViewInitContext,
@@ -244,14 +243,18 @@ pub struct OverlayPopupBasicMaskView {
 }
 impl OverlayPopupBasicMaskView {
     pub const ANIMATION_DURATION: f32 = 0.125;
-    const OPEN_BLUR_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+    const OPEN_BG_COLOR_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([0.0, 0.0, 0.0, 0.0]),
+        to_value: RGBAColor([0.0, 0.0, 0.0, 0.25]),
+        curve: AnimationCurve::Linear,
+        duration: Self::ANIMATION_DURATION,
+    };
+    const OPEN_BLUR_ANIM: AnimationTemplate<f32> = AnimationTemplate {
         from_value: 0.0,
         to_value: 3.0,
         curve: AnimationCurve::Linear,
         duration: Self::ANIMATION_DURATION,
     };
-    const CLOSE_BLUR_ANIM: FloatAnimationTemplate =
-        Self::OPEN_BLUR_ANIM.flip(AnimationCurve::Linear);
 
     pub fn play_close_animation(&mut self) {
         self.pending_state = Some(OverlayPopupBasicMaskViewState::Closing);
@@ -271,8 +274,8 @@ impl View for OverlayPopupBasicMaskView {
                 let ct_root = CompositeRect::build()
                     .expand_full()
                     .composite(CompositeMode::FillColorBackdropBlur(
-                        AnimatableColor::Value([0.0, 0.0, 0.0, 0.25]),
-                        AnimatableFloat::Value(3.0),
+                        AnimatableValue::Value(RGBAColor([0.0, 0.0, 0.0, 0.25])),
+                        AnimatableValue::Value(3.0),
                     ))
                     .create(ctx.composite_tree);
                 let ht_root = HitTestTreeData::build()
@@ -302,16 +305,8 @@ impl View for OverlayPopupBasicMaskView {
                     ctx.composite_tree
                         .begin_mod_chain(e.ct_root)
                         .composite_mode(CompositeMode::FillColorBackdropBlur(
-                            AnimatableColor::Animated {
-                                from_value: [0.0, 0.0, 0.0, 0.0],
-                                to_value: [0.0, 0.0, 0.0, 0.25],
-                                curve: AnimationCurve::Linear,
-                                sec_duration: (ctx.current_sec
-                                    ..ctx.current_sec + Self::ANIMATION_DURATION)
-                                    .into(),
-                                event_on_complete: None,
-                            },
-                            AnimatableFloat::from_template(&Self::OPEN_BLUR_ANIM, ctx.current_sec),
+                            Self::OPEN_BG_COLOR_ANIM.clone().into_value(ctx.current_sec),
+                            Self::OPEN_BLUR_ANIM.clone().into_value(ctx.current_sec),
                         ))
                         .apply();
                 }
@@ -319,16 +314,14 @@ impl View for OverlayPopupBasicMaskView {
                     ctx.composite_tree
                         .begin_mod_chain(e.ct_root)
                         .composite_mode(CompositeMode::FillColorBackdropBlur(
-                            AnimatableColor::Animated {
-                                from_value: [0.0, 0.0, 0.0, 0.25],
-                                to_value: [0.0, 0.0, 0.0, 0.0],
-                                curve: AnimationCurve::Linear,
-                                sec_duration: (ctx.current_sec
-                                    ..ctx.current_sec + Self::ANIMATION_DURATION)
-                                    .into(),
-                                event_on_complete: None,
-                            },
-                            AnimatableFloat::from_template(&Self::CLOSE_BLUR_ANIM, ctx.current_sec),
+                            Self::OPEN_BG_COLOR_ANIM
+                                .clone()
+                                .flip()
+                                .into_value(ctx.current_sec),
+                            Self::OPEN_BLUR_ANIM
+                                .clone()
+                                .flip()
+                                .into_value(ctx.current_sec),
                         ))
                         .apply();
                 }
@@ -401,7 +394,7 @@ pub struct OverlayPopupBasicFrameView {
 }
 impl OverlayPopupBasicFrameView {
     pub const ANIMATION_DURATION: f32 = OverlayPopupBasicMaskView::ANIMATION_DURATION;
-    const OPEN_SCALE_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+    const OPEN_SCALE_ANIM: AnimationTemplate<f32> = AnimationTemplate {
         from_value: 0.95,
         to_value: 1.0,
         curve: AnimationCurve::CubicBezier {
@@ -410,19 +403,12 @@ impl OverlayPopupBasicFrameView {
         },
         duration: Self::ANIMATION_DURATION,
     };
-    const OPEN_OPACITY_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+    const OPEN_OPACITY_ANIM: AnimationTemplate<f32> = AnimationTemplate {
         from_value: 0.0,
         to_value: 1.0,
         curve: AnimationCurve::Linear,
         duration: Self::ANIMATION_DURATION,
     };
-    const CLOSE_SCALE_ANIM: FloatAnimationTemplate =
-        Self::OPEN_SCALE_ANIM.flip(AnimationCurve::CubicBezier {
-            p1: (0.5, 0.5),
-            p2: (0.5, 1.0),
-        });
-    const CLOSE_OPACITY_ANIM: FloatAnimationTemplate =
-        Self::OPEN_OPACITY_ANIM.flip(AnimationCurve::Linear);
 
     pub fn play_close_animation(&mut self, event_on_complete: SyncEvent) {
         self.pending_state = Some(OverlayPopupBasicFrameViewState::Closing);
@@ -451,15 +437,15 @@ impl View for OverlayPopupBasicFrameView {
                 let ct_shadow = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     relative_size_adjustment: [1.0, 1.0],
-                    size: [AnimatableFloat::Value(64.0), AnimatableFloat::Value(64.0)],
+                    size: [AnimatableValue::Value(64.0), AnimatableValue::Value(64.0)],
                     offset: [
-                        AnimatableFloat::Value(-32.0),
-                        AnimatableFloat::Value(-32.0 + 12.0),
+                        AnimatableValue::Value(-32.0),
+                        AnimatableValue::Value(-32.0 + 12.0),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(RGBAColor([
                         0.0, 0.0, 0.0, 0.75,
-                    ])),
+                    ]))),
                     corner_radius: CornerRadius::all(64.0),
                     softedge: 64.0,
                     ..Default::default()
@@ -468,13 +454,13 @@ impl View for OverlayPopupBasicFrameView {
                     scale_factor: CompositeRectScaleFactor::UI,
                     relative_size_adjustment: [1.0, 1.0],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(RGBAColor([
                         0.1, 0.1, 0.1, 1.0,
-                    ])),
+                    ]))),
                     corner_radius: CornerRadius::all(16.0),
                     border: Some(Border {
                         thickness: 0.5,
-                        color: AnimatableColor::Value([0.0, 0.0, 0.0, 1.0]),
+                        color: AnimatableValue::Value(RGBAColor::BLACK_OPAQUE),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -511,7 +497,7 @@ impl View for OverlayPopupBasicFrameView {
                 OverlayPopupBasicFrameViewState::Opening => {
                     ctx.composite_tree
                         .begin_mod_chain(e.ct_root)
-                        .y(AnimatableFloat::Animated {
+                        .y(AnimatableValue::Animated {
                             from_value: -self.size.height * 0.5 + 4.0,
                             to_value: -self.size.height * 0.5,
                             curve: AnimationCurve::CubicBezier {
@@ -521,14 +507,14 @@ impl View for OverlayPopupBasicFrameView {
                             sec_duration: range_from_len(ctx.current_sec, Self::ANIMATION_DURATION),
                             event_on_complete: None,
                         })
-                        .scale_animated_from_template(&Self::OPEN_SCALE_ANIM, ctx.current_sec)
-                        .opacity_animated_from_template(&Self::OPEN_OPACITY_ANIM, ctx.current_sec)
+                        .scale(Self::OPEN_SCALE_ANIM.clone().into_value(ctx.current_sec))
+                        .opacity(Self::OPEN_OPACITY_ANIM.clone().into_value(ctx.current_sec))
                         .apply();
                 }
                 OverlayPopupBasicFrameViewState::Closing => {
                     ctx.composite_tree
                         .begin_mod_chain(e.ct_root)
-                        .y(AnimatableFloat::Animated {
+                        .y(AnimatableValue::Animated {
                             from_value: -self.size.height * 0.5,
                             to_value: -self.size.height * 0.5 + 4.0,
                             curve: AnimationCurve::CubicBezier {
@@ -538,13 +524,22 @@ impl View for OverlayPopupBasicFrameView {
                             sec_duration: range_from_len(ctx.current_sec, Self::ANIMATION_DURATION),
                             event_on_complete: None,
                         })
-                        .scale_animated_from_template(&Self::CLOSE_SCALE_ANIM, ctx.current_sec)
-                        .opacity_animated_from_template_with_completion(
-                            &Self::CLOSE_OPACITY_ANIM,
-                            ctx.current_sec,
-                            self.close_transition_done_event
-                                .take()
-                                .expect("no close transition done event bound"),
+                        .scale(
+                            Self::OPEN_SCALE_ANIM
+                                .clone()
+                                .flip()
+                                .into_value(ctx.current_sec),
+                        )
+                        .opacity(
+                            Self::OPEN_OPACITY_ANIM
+                                .clone()
+                                .flip()
+                                .into_value_with_completion(
+                                    ctx.current_sec,
+                                    self.close_transition_done_event
+                                        .take()
+                                        .expect("no close transition done event bound"),
+                                ),
                         )
                         .apply();
                 }

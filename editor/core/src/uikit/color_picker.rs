@@ -15,9 +15,9 @@ use crate::{
     rendering::{
         MainThreadTextureIDIssuer, RenderMessage, RenderMessageSender, ShaderTexture, TextureID,
         composite::{
-            AnimatableColor, AnimatableFloat, Border, CompositeMode, CompositeRect,
-            CompositeRectText, CompositeRectTextRun, CompositeTexture, CompositeTree,
-            CompositeTreeRef, CornerRadius, Gradient, GradientRef, TextureMappingMode, TextureType,
+            AnimatableValue, Border, CompositeMode, CompositeRect, CompositeRectText,
+            CompositeRectTextRun, CompositeTexture, CompositeTree, CompositeTreeRef, CornerRadius,
+            Gradient, GradientRef, RGBAColor, TextureMappingMode, TextureType,
         },
     },
     uicore::{
@@ -155,7 +155,7 @@ impl View for ColorPickerView {
                     .size_imm(gradient_box_size, gradient_box_size)
                     .centering()
                     .composite(CompositeMode::ColorPickerGradientBox(
-                        AnimatableColor::Value([1.0, 0.0, 0.0, 1.0]),
+                        AnimatableValue::Value(RGBAColor([1.0, 0.0, 0.0, 1.0])),
                     ))
                     .create(ctx.composite_tree);
                 let ct_pointer = CompositeRect::build()
@@ -163,7 +163,7 @@ impl View for ColorPickerView {
                     .corner_radius(CornerRadius::all(Self::POINTER_SIZE * 0.5))
                     .border(Border {
                         thickness: 2.0,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                        color: AnimatableValue::Value(RGBAColor([1.0, 1.0, 1.0, 1.0])),
                         ..Default::default()
                     })
                     .create(ctx.composite_tree);
@@ -173,7 +173,7 @@ impl View for ColorPickerView {
                     .corner_radius(CornerRadius::all((Self::POINTER_SIZE - 4.0) * 0.5))
                     .border(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([0.0, 0.0, 0.0, 0.5]),
+                        color: AnimatableValue::Value(RGBAColor([0.0, 0.0, 0.0, 0.5])),
                         ..Default::default()
                     })
                     .create(ctx.composite_tree);
@@ -203,10 +203,10 @@ impl View for ColorPickerView {
                 let ct_alpha_slider_thumb = CompositeRect::build()
                     .size_imm(Self::ALPHA_SLIDER_THUMB_THICKNESS, 0.0)
                     .expand_height()
-                    .composite_fill_color_imm([0.1, 0.1, 0.1, 1.0])
+                    .composite_fill_color_imm(RGBAColor([0.1, 0.1, 0.1, 1.0]))
                     .border(Border {
                         thickness: 0.5,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                        color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                         ..Default::default()
                     })
                     .create(ctx.composite_tree);
@@ -217,7 +217,7 @@ impl View for ColorPickerView {
                         CompositeRectText::build()
                             .run(
                                 CompositeRectTextRun::build("HEX".into())
-                                    .color_imm([1.0, 1.0, 1.0, 1.0]),
+                                    .color_imm(RGBAColor::WHITE_OPAQUE),
                             )
                             .vertical_middle(),
                     )
@@ -500,7 +500,7 @@ impl HitTestTreeActionHandler for ColorPickerEventHandler {
             context
                 .composite_tree
                 .get_mut(self.ct_alpha_slider_thumb)
-                .offset[0] = AnimatableFloat::Value(
+                .offset[0] = AnimatableValue::Value(
                 new_alpha * w - ColorPickerView::ALPHA_SLIDER_THUMB_THICKNESS * 0.5,
             );
             context
@@ -579,7 +579,7 @@ impl HitTestTreeActionHandler for ColorPickerEventHandler {
             context
                 .composite_tree
                 .get_mut(self.ct_alpha_slider_thumb)
-                .offset[0] = AnimatableFloat::Value(
+                .offset[0] = AnimatableValue::Value(
                 new_alpha * w - ColorPickerView::ALPHA_SLIDER_THUMB_THICKNESS * 0.5,
             );
             context
@@ -657,7 +657,7 @@ impl HitTestTreeActionHandler for ColorPickerEventHandler {
             context
                 .composite_tree
                 .get_mut(self.ct_alpha_slider_thumb)
-                .offset[0] = AnimatableFloat::Value(
+                .offset[0] = AnimatableValue::Value(
                 new_alpha * w - ColorPickerView::ALPHA_SLIDER_THUMB_THICKNESS * 0.5,
             );
             context
@@ -727,8 +727,8 @@ impl ColorPickerEventHandler {
 
         let ct_pointer = composite_tree.get_mut(self.ct_pointer);
         ct_pointer.offset = [
-            AnimatableFloat::Value(x - ColorPickerView::POINTER_SIZE * 0.5),
-            AnimatableFloat::Value(y - ColorPickerView::POINTER_SIZE * 0.5),
+            AnimatableValue::Value(x - ColorPickerView::POINTER_SIZE * 0.5),
+            AnimatableValue::Value(y - ColorPickerView::POINTER_SIZE * 0.5),
         ];
         composite_tree.mark_dirty(self.ct_pointer);
     }
@@ -747,7 +747,9 @@ impl ColorPickerEventHandler {
         let b = hue_to_rgb_wave(hue - 120.0);
 
         composite_tree.get_mut(self.ct_sat_light_box).composite_mode =
-            CompositeMode::ColorPickerGradientBox(AnimatableColor::Value([r, g, b, 1.0]));
+            CompositeMode::ColorPickerGradientBox(AnimatableValue::Value(RGBAColor([
+                r, g, b, 1.0,
+            ])));
         composite_tree.mark_dirty(self.ct_sat_light_box);
     }
 
@@ -829,24 +831,24 @@ impl ColorPickerEventHandler {
         self.current_alpha.set(a);
 
         composite_tree.get_mut(self.ct_sat_light_box).composite_mode =
-            CompositeMode::ColorPickerGradientBox(AnimatableColor::Value([
+            CompositeMode::ColorPickerGradientBox(AnimatableValue::Value(RGBAColor([
                 hue_to_rgb_wave(hue + 120.0),
                 hue_to_rgb_wave(hue),
                 hue_to_rgb_wave(hue - 120.0),
                 1.0,
-            ]));
+            ])));
         composite_tree.mark_dirty(self.ct_sat_light_box);
 
         let pointer_x = saturation * self.sat_light_box_size.width;
         let pointer_y = (1.0 - light) * self.sat_light_box_size.height;
         let ct_pointer = composite_tree.get_mut(self.ct_pointer);
         ct_pointer.offset = [
-            AnimatableFloat::Value(pointer_x - ColorPickerView::POINTER_SIZE * 0.5),
-            AnimatableFloat::Value(pointer_y - ColorPickerView::POINTER_SIZE * 0.5),
+            AnimatableValue::Value(pointer_x - ColorPickerView::POINTER_SIZE * 0.5),
+            AnimatableValue::Value(pointer_y - ColorPickerView::POINTER_SIZE * 0.5),
         ];
         composite_tree.mark_dirty(self.ct_pointer);
         composite_tree.get_mut(self.ct_alpha_slider_thumb).offset[0] =
-            AnimatableFloat::Value(a * 128.0 - ColorPickerView::ALPHA_SLIDER_THUMB_THICKNESS * 0.5);
+            AnimatableValue::Value(a * 128.0 - ColorPickerView::ALPHA_SLIDER_THUMB_THICKNESS * 0.5);
         composite_tree.mark_dirty(self.ct_alpha_slider_thumb);
 
         composite_tree.set_gradient(

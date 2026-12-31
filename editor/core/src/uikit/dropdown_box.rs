@@ -17,11 +17,11 @@ use crate::{
     rendering::{
         Normalized2DStaticMeshTexture, Normalized2DStaticMeshTextureLazyInit,
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, Border, ClipConfig, CompositeMode,
+            AnimatableValue, AnimationCurve, AnimationTemplate, Border, ClipConfig, CompositeMode,
             CompositeRect, CompositeRectScaleFactor, CompositeRectText,
             CompositeRectTextHorizontalAlignment, CompositeRectTextRun,
             CompositeRectTextVerticalAlignment, CompositeTexture, CompositeTree, CompositeTreeRef,
-            CornerRadius, FloatAnimationTemplate, TextureMappingMode, TextureType,
+            CornerRadius, RGBAColor, TextureMappingMode, TextureType,
         },
         text::{FontID, FontSet, TextLayout},
     },
@@ -33,14 +33,12 @@ use crate::{
     },
 };
 
-const ARROW_PRESS_Y_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+const ARROW_PRESS_Y_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: -8.0,
     to_value: -7.0,
     curve: AnimationCurve::EASE_OUT,
     duration: 0.1,
 };
-const ARROW_RELEASE_Y_ANIM: FloatAnimationTemplate =
-    ARROW_PRESS_Y_ANIM.flip(AnimationCurve::EASE_OUT);
 
 static DOWN_ARROW_ICON: Normalized2DStaticMeshTextureLazyInit =
     Normalized2DStaticMeshTextureLazyInit::new(Normalized2DStaticMeshTexture {
@@ -117,7 +115,7 @@ impl crate::uicore::View for View {
                         .begin_mod_chain(e.ct_text)
                         .text_run(
                             CompositeRectTextRun::build(self.items[current_index].clone())
-                                .color_imm([1.0, 1.0, 1.0, 1.0]),
+                                .color_imm(RGBAColor::WHITE_OPAQUE),
                         )
                         .apply();
                 }
@@ -141,21 +139,21 @@ impl crate::uicore::View for View {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     size: [
-                        AnimatableFloat::Value(layout_rect.width),
-                        AnimatableFloat::Value(layout_rect.height),
+                        AnimatableValue::Value(layout_rect.width),
+                        AnimatableValue::Value(layout_rect.height),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 0.0,
-                    ])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_TRANSPARENT,
+                    )),
                     corner_radius: CornerRadius::all(4.0),
                     border: Some(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                        color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -163,7 +161,7 @@ impl crate::uicore::View for View {
                 let ct_text_clip = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     relative_size_adjustment: [1.0, 1.0],
-                    size: [AnimatableFloat::Value(-12.0), AnimatableFloat::Value(0.0)],
+                    size: [AnimatableValue::Value(-12.0), AnimatableValue::Value(0.0)],
                     clip_child: Some(ClipConfig {
                         left_softness: SafeF32::ZERO,
                         right_softness: unsafe { SafeF32::new_unchecked(12.0) },
@@ -182,7 +180,7 @@ impl crate::uicore::View for View {
                             } else {
                                 self.items[current_index].clone()
                             },
-                            color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                            color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                             ..Default::default()
                         }],
                         vertical_alignment: CompositeRectTextVerticalAlignment::Middle,
@@ -194,15 +192,15 @@ impl crate::uicore::View for View {
                 });
                 let ct_down_arrow = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
-                    offset: [AnimatableFloat::Value(-20.0), AnimatableFloat::Value(-8.0)],
+                    offset: [AnimatableValue::Value(-20.0), AnimatableValue::Value(-8.0)],
                     relative_offset_adjustment: [1.0, 0.5],
                     size: [
-                        AnimatableFloat::Value(DOWN_ARROW_ICON.width()),
-                        AnimatableFloat::Value(DOWN_ARROW_ICON.height()),
+                        AnimatableValue::Value(DOWN_ARROW_ICON.width()),
+                        AnimatableValue::Value(DOWN_ARROW_ICON.height()),
                     ],
                     has_bitmap: true,
                     composite_mode: CompositeMode::ColorTint(
-                        AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                        AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                         CompositeTexture {
                             id: down_arrow_icon,
                             r#type: TextureType::Mask,
@@ -285,6 +283,13 @@ impl crate::uicore::View for View {
     }
 }
 
+const HOVER_BG_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 0.0625]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
+
 pub struct EventHandler {
     this_weakref: std::rc::Weak<EventHandler>,
     id: TypedViewIdentifier<View>,
@@ -307,13 +312,9 @@ impl HitTestTreeActionHandler for EventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.0625],
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                HOVER_BG_LIT_ANIM.clone().into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -328,13 +329,12 @@ impl HitTestTreeActionHandler for EventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0625],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                HOVER_BG_LIT_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -349,7 +349,7 @@ impl HitTestTreeActionHandler for EventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_down_arrow)
-            .y_animated_from_template(&ARROW_PRESS_Y_ANIM, context.current_sec)
+            .y(ARROW_PRESS_Y_ANIM.clone().into_value(context.current_sec))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -364,7 +364,10 @@ impl HitTestTreeActionHandler for EventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_down_arrow)
-            .y_animated_from_template(&ARROW_RELEASE_Y_ANIM, context.current_sec)
+            .y(ARROW_PRESS_Y_ANIM
+                .clone()
+                .flip()
+                .into_value(context.current_sec))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -589,6 +592,13 @@ impl crate::uicore::View for MenuFlyoutView {
     }
 }
 
+const FLYOUT_ELEMENT_HOVER_BG_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 0.125]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
+
 struct MenuFlyoutViewEntity {
     ct_root: CompositeTreeRef,
     ht_root: HitTestTreeRef,
@@ -610,13 +620,11 @@ impl HitTestTreeActionHandler for MenuFlyoutViewEntity {
             context
                 .composite_tree
                 .begin_mod_chain(v.ct_root)
-                .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                    from_value: [1.0, 1.0, 1.0, 0.0],
-                    to_value: [1.0, 1.0, 1.0, 0.125],
-                    sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                    curve: AnimationCurve::Linear,
-                    event_on_complete: None,
-                }))
+                .composite_mode(CompositeMode::FillColor(
+                    FLYOUT_ELEMENT_HOVER_BG_ANIM
+                        .clone()
+                        .into_value(context.current_sec),
+                ))
                 .apply();
             return EventContinueControl::STOP_PROPAGATION;
         }
@@ -638,13 +646,12 @@ impl HitTestTreeActionHandler for MenuFlyoutViewEntity {
             context
                 .composite_tree
                 .begin_mod_chain(v.ct_root)
-                .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                    from_value: [1.0, 1.0, 1.0, 0.125],
-                    to_value: [1.0, 1.0, 1.0, 0.0],
-                    sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                    curve: AnimationCurve::Linear,
-                    event_on_complete: None,
-                }))
+                .composite_mode(CompositeMode::FillColor(
+                    FLYOUT_ELEMENT_HOVER_BG_ANIM
+                        .clone()
+                        .flip()
+                        .into_value(context.current_sec),
+                ))
                 .apply();
             return EventContinueControl::STOP_PROPAGATION;
         }
@@ -733,18 +740,20 @@ impl MenuItemSubView {
     ) -> Self {
         let ct_root = composite_tree.create(CompositeRect {
             scale_factor: CompositeRectScaleFactor::UI,
-            offset: [AnimatableFloat::Value(0.0), AnimatableFloat::Value(y_pos)],
+            offset: [AnimatableValue::Value(0.0), AnimatableValue::Value(y_pos)],
             relative_size_adjustment: [1.0, 0.0],
             size: [
-                AnimatableFloat::Value(0.0),
-                AnimatableFloat::Value(Self::ITEM_HEIGHT),
+                AnimatableValue::Value(0.0),
+                AnimatableValue::Value(Self::ITEM_HEIGHT),
             ],
             has_bitmap: true,
-            composite_mode: CompositeMode::FillColor(AnimatableColor::Value([1.0, 1.0, 1.0, 0.0])),
+            composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                RGBAColor::WHITE_TRANSPARENT,
+            )),
             text: Some(CompositeRectText {
                 runs: vec![CompositeRectTextRun {
                     content: item.content,
-                    color: AnimatableColor::Value([1.0; 4]),
+                    color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                     ..Default::default()
                 }],
                 vertical_alignment: CompositeRectTextVerticalAlignment::Middle,

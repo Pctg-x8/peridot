@@ -11,7 +11,7 @@ use crate::{
             PointerActionArgs, PointerButtonActionArgs,
         },
     },
-    rendering::composite::{CompositeRect, CompositeTreeRef},
+    rendering::composite::{CompositeRect, CompositeTreeRef, RGBAColor},
     ui::dock::{DESIGN_METRICS, DockID},
     uicore::{
         MeasureContext, RenderContext, TeardownContext, ViewConstructor, ViewLayoutStateStore,
@@ -103,7 +103,7 @@ impl crate::uicore::View for View {
                 // first render
                 let ct_root = CompositeRect::build()
                     .rect_imm(layout_rect.clone())
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.125])
+                    .composite_fill_color_imm(RGBAColor([1.0, 1.0, 1.0, 0.125]))
                     .opacity_imm(0.0)
                     .create(ctx.composite_tree);
                 let ht_root = HitTestTreeData::build()

@@ -39,8 +39,8 @@ use crate::{
     rendering::{
         MainThreadTextureIDIssuer, RenderMessage, RenderThread, RendererSync,
         composite::{
-            AnimatableColor, CompositeMode, CompositeTree, CompositeTreeSyncBuffer, Gradient,
-            GradientRef,
+            AnimatableValue, CompositeMode, CompositeTree, CompositeTreeSyncBuffer, Gradient,
+            GradientRef, RGBAColor,
         },
         text::{FontSet, RootFontSet},
     },
@@ -1427,7 +1427,7 @@ impl<'sys> CoreLoop<'sys> {
             .has_bitmap(true)
             .composite_mode(CompositeMode::FillCornerGradient(
                 this.window_bg_gradient,
-                AnimatableColor::Value([0.0, 0.025, 0.05, 1.0]),
+                AnimatableValue::Value(RGBAColor([0.0, 0.025, 0.05, 1.0])),
             ))
             .apply();
         let main_window_root_view = view_init_ctx.construct_view(ui::WindowRootViewInit, |_| []);
@@ -1652,7 +1652,7 @@ impl<'sys> CoreLoop<'sys> {
                             .has_bitmap(true)
                             .composite_mode(CompositeMode::FillCornerGradient(
                                 this.window_bg_gradient,
-                                AnimatableColor::Value([0.0, 0.025, 0.05, 1.0]),
+                                AnimatableValue::Value(RGBAColor([0.0, 0.025, 0.05, 1.0])),
                             ))
                             .apply();
 
@@ -3110,7 +3110,7 @@ impl<'sys> CoreLoop<'sys> {
                             .has_bitmap(true)
                             .composite_mode(CompositeMode::FillCornerGradient(
                                 this.window_bg_gradient,
-                                AnimatableColor::Value([0.0, 0.025, 0.05, 1.0]),
+                                AnimatableValue::Value(RGBAColor([0.0, 0.025, 0.05, 1.0])),
                             ))
                             .apply();
 

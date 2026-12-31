@@ -14,8 +14,9 @@ use crate::{
     },
     rendering::{
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, CompositeMode, CompositeRect,
+            AnimatableValue, AnimationCurve, AnimationTemplate, CompositeMode, CompositeRect,
             CompositeRectScaleFactor, CompositeRectText, CompositeRectTextRun, CompositeTreeRef,
+            RGBAColor,
         },
         text::FontID,
     },
@@ -382,12 +383,12 @@ impl View for SectionHeaderView {
                 // first render
                 let ct_root = CompositeRect::build()
                     .rect_imm(layout_rect.clone())
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.0])
+                    .composite_fill_color_imm(RGBAColor::WHITE_TRANSPARENT)
                     .text(
                         CompositeRectText::build()
                             .run(
                                 CompositeRectTextRun::build(self.name.clone())
-                                    .color_imm([1.0, 1.0, 1.0, 1.0]),
+                                    .color_imm(RGBAColor::WHITE_OPAQUE),
                             )
                             .vertical_middle()
                             .shift_left(24.0),
@@ -396,13 +397,13 @@ impl View for SectionHeaderView {
                 let ct_topline = CompositeRect::build()
                     .size_imm(0.0, 1.0)
                     .expand_width()
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.25])
+                    .composite_fill_color_imm(RGBAColor([1.0, 1.0, 1.0, 0.25]))
                     .create(ctx.composite_tree);
                 let ct_bottomline = CompositeRect::build()
                     .size_imm(0.0, 1.0)
                     .expand_width()
                     .anchor_parent_bottom()
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.25])
+                    .composite_fill_color_imm(RGBAColor([1.0, 1.0, 1.0, 0.25]))
                     .create(ctx.composite_tree);
                 let checkmark = CheckmarkVisual::new(
                     ctx.composite_tree,
@@ -412,10 +413,10 @@ impl View for SectionHeaderView {
                         scale_factor: CompositeRectScaleFactor::UI,
                         relative_offset_adjustment: [0.0, 0.5],
                         offset: [
-                            AnimatableFloat::Value((24.0 - 12.0) * 0.5),
-                            AnimatableFloat::Value(-6.0),
+                            AnimatableValue::Value((24.0 - 12.0) * 0.5),
+                            AnimatableValue::Value(-6.0),
                         ],
-                        size: [AnimatableFloat::Value(12.0), AnimatableFloat::Value(12.0)],
+                        size: [AnimatableValue::Value(12.0), AnimatableValue::Value(12.0)],
                         ..Default::default()
                     },
                 );
@@ -477,6 +478,14 @@ struct SectionHeaderViewEntity {
     ht_root: HitTestTreeRef,
     checkmark: CheckmarkVisual,
 }
+impl SectionHeaderViewEntity {
+    const HOVER_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.125]),
+        curve: AnimationCurve::Linear,
+        duration: 0.1,
+    };
+}
 impl HitTestTreeActionHandler for SectionHeaderViewEntity {
     fn on_pointer_enter(
         &self,
@@ -487,13 +496,9 @@ impl HitTestTreeActionHandler for SectionHeaderViewEntity {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.125],
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                Self::HOVER_LIT_ANIM.clone().into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -508,13 +513,12 @@ impl HitTestTreeActionHandler for SectionHeaderViewEntity {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.125],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                Self::HOVER_LIT_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION

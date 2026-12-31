@@ -12,8 +12,8 @@ use crate::{
         },
     },
     rendering::composite::{
-        AnimatableColor, AnimatableFloat, AnimationCurve, Border, CompositeMode, CompositeRect,
-        CompositeRectScaleFactor, CompositeTree, CompositeTreeRef, CornerRadius,
+        AnimatableValue, AnimationCurve, AnimationTemplate, Border, CompositeMode, CompositeRect,
+        CompositeRectScaleFactor, CompositeTree, CompositeTreeRef, CornerRadius, RGBAColor,
     },
     uicore::{
         MeasureContext, RenderContext, TeardownContext, TypedViewIdentifier, View,
@@ -68,20 +68,20 @@ impl View for RadioButtonView {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     size: [
-                        AnimatableFloat::Value(layout_rect.width),
-                        AnimatableFloat::Value(layout_rect.height),
+                        AnimatableValue::Value(layout_rect.width),
+                        AnimatableValue::Value(layout_rect.height),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 0.0,
-                    ])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_TRANSPARENT,
+                    )),
                     border: Some(Border {
                         thickness: 0.5,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 0.5]),
+                        color: AnimatableValue::Value(RGBAColor([1.0, 1.0, 1.0, 0.5])),
                         ..Default::default()
                     }),
                     corner_radius: CornerRadius::all(8.0),
@@ -89,17 +89,17 @@ impl View for RadioButtonView {
                 });
                 let ct_mark = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
-                    offset: [AnimatableFloat::Value(4.0), AnimatableFloat::Value(4.0)],
+                    offset: [AnimatableValue::Value(4.0), AnimatableValue::Value(4.0)],
                     size: [
-                        AnimatableFloat::Value(layout_rect.width - 8.0),
-                        AnimatableFloat::Value(layout_rect.height - 8.0),
+                        AnimatableValue::Value(layout_rect.width - 8.0),
+                        AnimatableValue::Value(layout_rect.height - 8.0),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 1.0,
-                    ])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_OPAQUE,
+                    )),
                     corner_radius: CornerRadius::all(4.0),
-                    opacity: AnimatableFloat::Value(0.0),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ht_root = ctx.ht_manager.create(HitTestTreeData {
@@ -155,6 +155,19 @@ impl View for RadioButtonView {
     }
 }
 
+const RADIO_BUTTON_HOVER_BORDER_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.5]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 1.0]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
+const RADIO_BUTTON_MARK_ANIM: AnimationTemplate<f32> = AnimationTemplate {
+    from_value: 0.0,
+    to_value: 1.0,
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
+
 struct RadioButtonEventHandler {
     view_id: TypedViewIdentifier<RadioButtonView>,
     ct_root: CompositeTreeRef,
@@ -171,18 +184,13 @@ impl HitTestTreeActionHandler for RadioButtonEventHandler {
     ) -> EventContinueControl {
         context
             .composite_tree
-            .get_mut(self.ct_root)
-            .border
-            .as_mut()
-            .expect("no border?")
-            .color = AnimatableColor::Animated {
-            from_value: [1.0, 1.0, 1.0, 0.5],
-            to_value: [1.0, 1.0, 1.0, 1.0],
-            sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            curve: AnimationCurve::Linear,
-            event_on_complete: None,
-        };
-        context.composite_tree.mark_dirty(self.ct_root);
+            .begin_mod_chain(self.ct_root)
+            .border_color(
+                RADIO_BUTTON_HOVER_BORDER_LIT_ANIM
+                    .clone()
+                    .into_value(context.current_sec),
+            )
+            .apply();
 
         EventContinueControl::STOP_PROPAGATION
     }
@@ -195,18 +203,14 @@ impl HitTestTreeActionHandler for RadioButtonEventHandler {
     ) -> EventContinueControl {
         context
             .composite_tree
-            .get_mut(self.ct_root)
-            .border
-            .as_mut()
-            .expect("no border?")
-            .color = AnimatableColor::Animated {
-            from_value: [1.0, 1.0, 1.0, 1.0],
-            to_value: [1.0, 1.0, 1.0, 0.5],
-            sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            curve: AnimationCurve::Linear,
-            event_on_complete: None,
-        };
-        context.composite_tree.mark_dirty(self.ct_root);
+            .begin_mod_chain(self.ct_root)
+            .border_color(
+                RADIO_BUTTON_HOVER_BORDER_LIT_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(context.current_sec),
+            )
+            .apply();
 
         EventContinueControl::STOP_PROPAGATION
     }
@@ -241,23 +245,16 @@ impl HitTestTreeActionHandler for RadioButtonEventHandler {
 }
 impl RadioButtonEventHandler {
     fn update_mark<E>(&self, composite_tree: &mut CompositeTree<E>, current_sec: f32) {
-        if self.current.get() {
-            composite_tree.get_mut(self.ct_mark).opacity = AnimatableFloat::Animated {
-                from_value: 0.0,
-                to_value: 1.0,
-                sec_duration: (current_sec..current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            };
-        } else {
-            composite_tree.get_mut(self.ct_mark).opacity = AnimatableFloat::Animated {
-                from_value: 1.0,
-                to_value: 0.0,
-                sec_duration: (current_sec..current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            };
-        }
-        composite_tree.mark_dirty(self.ct_mark);
+        composite_tree
+            .begin_mod_chain(self.ct_mark)
+            .opacity(
+                if self.current.get() {
+                    RADIO_BUTTON_MARK_ANIM
+                } else {
+                    RADIO_BUTTON_MARK_ANIM.flip()
+                }
+                .into_value(current_sec),
+            )
+            .apply();
     }
 }

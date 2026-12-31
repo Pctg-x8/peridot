@@ -3,9 +3,9 @@ use shared::{LogicalUnit, Rect, Size};
 use crate::{
     rendering::{
         composite::{
-            AnimatableColor, AnimatableFloat, CompositeRect, CompositeRectScaleFactor,
-            CompositeRectText, CompositeRectTextHorizontalAlignment, CompositeRectTextRun,
-            CompositeRectTextVerticalAlignment, CompositeTreeRef,
+            AnimatableValue, CompositeRect, CompositeRectScaleFactor, CompositeRectText,
+            CompositeRectTextHorizontalAlignment, CompositeRectTextRun,
+            CompositeRectTextVerticalAlignment, CompositeTreeRef, RGBAColor,
         },
         text::{FontID, TextLayout},
     },
@@ -95,7 +95,7 @@ impl View for StaticTextView {
                         .begin_mod_chain(*e)
                         .text_run(CompositeRectTextRun {
                             content: self.content.clone(),
-                            color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                            color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                             font_id: self.font,
                             ..Default::default()
                         })
@@ -108,17 +108,17 @@ impl View for StaticTextView {
                 let ct = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     size: [
-                        AnimatableFloat::Value(layout_rect.width),
-                        AnimatableFloat::Value(layout_rect.height),
+                        AnimatableValue::Value(layout_rect.width),
+                        AnimatableValue::Value(layout_rect.height),
                     ],
                     text: Some(CompositeRectText {
                         runs: vec![CompositeRectTextRun {
                             content: self.content.clone(),
-                            color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                            color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                             font_id: self.font,
                             ..Default::default()
                         }],

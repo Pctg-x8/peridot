@@ -18,10 +18,10 @@ use crate::{
     model::{Application, ApplicationMutation},
     rendering::{
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, Border, ClipConfig, CompositeMode,
+            AnimatableValue, AnimationCurve, AnimationTemplate, Border, ClipConfig, CompositeMode,
             CompositeRect, CompositeRectScaleFactor, CompositeRectText,
             CompositeRectTextHorizontalAlignment, CompositeRectTextRun,
-            CompositeRectTextVerticalAlignment, CompositeTree, CompositeTreeRef,
+            CompositeRectTextVerticalAlignment, CompositeTree, CompositeTreeRef, RGBAColor,
         },
         text::{FontID, FontSet, TextLayout},
     },
@@ -39,6 +39,13 @@ bitflags! {
         const PREEDIT = 1 << 2;
     }
 }
+
+const BORDER_FOCUS_LIT_COLOR_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.5]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 1.0]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
 
 pub struct SingleLineTextEditState {
     content: String,
@@ -479,7 +486,7 @@ impl TextInputViewCore {
             .expand_width()
             .offset_imm(0.0, -1.0)
             .anchor_parent_bottom()
-            .composite_fill_color_imm([1.0, 1.0, 1.0, 1.0])
+            .composite_fill_color_imm(RGBAColor::WHITE_OPAQUE)
             .create(ctx.composite_tree);
         let ct_text_clip = CompositeRect::build()
             .size_imm(rect.width - 4.0, rect.height - 4.0)
@@ -491,17 +498,17 @@ impl TextInputViewCore {
             .create(ctx.composite_tree);
         let ct_cursor = CompositeRect::build()
             .size_imm(2.0, 16.0)
-            .composite_fill_color_imm([1.0, 1.0, 1.0, 1.0])
+            .composite_fill_color_imm(RGBAColor::WHITE_OPAQUE)
             .opacity_imm(0.0)
             .create(ctx.composite_tree);
         let ct_preedit_underline = CompositeRect::build()
             .offset_imm(0.0, 14.0)
-            .composite_fill_color_imm([1.0, 1.0, 1.0, 1.0])
+            .composite_fill_color_imm(RGBAColor::WHITE_OPAQUE)
             .opacity_imm(0.0)
             .create(ctx.composite_tree);
         let ct_selection_bg = CompositeRect::build()
             .size_imm(0.0, 16.0)
-            .composite_fill_color_imm([0.2, 0.4, 1.0, 0.25])
+            .composite_fill_color_imm(RGBAColor([0.2, 0.4, 1.0, 0.25]))
             .create(ctx.composite_tree);
 
         ctx.composite_tree.add_child(ct_root, ct_border_bottom);
@@ -1019,9 +1026,9 @@ impl TextInputViewCoreEventHandler {
 
         composite_tree
             .begin_mod_chain(self.ct_root)
-            .border_color(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, old_opacity],
-                to_value: [1.0, 1.0, 1.0, new_opacity],
+            .border_color(AnimatableValue::Animated {
+                from_value: RGBAColor([1.0, 1.0, 1.0, old_opacity]),
+                to_value: RGBAColor([1.0, 1.0, 1.0, new_opacity]),
                 curve: AnimationCurve::Linear,
                 event_on_complete: None,
                 sec_duration: (current_sec..current_sec + 0.1).into(),
@@ -1034,7 +1041,7 @@ impl TextInputViewCoreEventHandler {
             .begin_mod_chain(self.ct_text)
             .text_run(CompositeRectTextRun {
                 content: self.text_edit_state.borrow().content.clone(),
-                color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                 ..Default::default()
             })
             .apply();
@@ -2470,17 +2477,17 @@ impl View for MultilineTextInputView {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     size: [
-                        AnimatableFloat::Value(layout_rect.width),
-                        AnimatableFloat::Value(layout_rect.height),
+                        AnimatableValue::Value(layout_rect.width),
+                        AnimatableValue::Value(layout_rect.height),
                     ],
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     has_bitmap: true,
                     border: Some(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 0.5]),
+                        color: AnimatableValue::Value(RGBAColor([1.0, 1.0, 1.0, 0.5])),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2488,10 +2495,10 @@ impl View for MultilineTextInputView {
                 let ct_text_clip = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     size: [
-                        AnimatableFloat::Value(layout_rect.width - 4.0),
-                        AnimatableFloat::Value(layout_rect.height - 4.0),
+                        AnimatableValue::Value(layout_rect.width - 4.0),
+                        AnimatableValue::Value(layout_rect.height - 4.0),
                     ],
-                    offset: [AnimatableFloat::Value(2.0), AnimatableFloat::Value(2.0)],
+                    offset: [AnimatableValue::Value(2.0), AnimatableValue::Value(2.0)],
                     clip_child: Some(ClipConfig {
                         left_softness: unsafe { SafeF32::new_unchecked(1.0) },
                         right_softness: unsafe { SafeF32::new_unchecked(1.0) },
@@ -2506,24 +2513,24 @@ impl View for MultilineTextInputView {
                 });
                 let ct_cursor = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
-                    size: [AnimatableFloat::Value(2.0), AnimatableFloat::Value(16.0)],
-                    offset: [AnimatableFloat::Value(0.0), AnimatableFloat::Value(0.0)],
+                    size: [AnimatableValue::Value(2.0), AnimatableValue::Value(16.0)],
+                    offset: [AnimatableValue::Value(0.0), AnimatableValue::Value(0.0)],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 1.0,
-                    ])),
-                    opacity: AnimatableFloat::Value(0.0),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_OPAQUE,
+                    )),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ct_preedit_underline = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
-                    size: [AnimatableFloat::Value(1.0), AnimatableFloat::Value(1.0)],
-                    offset: [AnimatableFloat::Value(0.0), AnimatableFloat::Value(14.0)],
+                    size: [AnimatableValue::Value(1.0), AnimatableValue::Value(1.0)],
+                    offset: [AnimatableValue::Value(0.0), AnimatableValue::Value(14.0)],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 1.0,
-                    ])),
-                    opacity: AnimatableFloat::Value(0.0),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_OPAQUE,
+                    )),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ct_selection_base = ctx.composite_tree.create(CompositeRect {
@@ -3205,29 +3212,20 @@ impl MultilineTextInputEventHandler {
         if self.has_focus.get() {
             composite_tree.get_mut(self.ct_root).border = Some(Border {
                 thickness: 1.0,
-                color: AnimatableColor::Animated {
-                    from_value: [1.0, 1.0, 1.0, 0.5],
-                    to_value: [1.0, 1.0, 1.0, 1.0],
-                    sec_duration: (current_sec..current_sec + 0.1).into(),
-                    curve: AnimationCurve::Linear,
-                    event_on_complete: None,
-                },
+                color: BORDER_FOCUS_LIT_COLOR_ANIM.clone().into_value(current_sec),
                 ..Default::default()
             });
-            composite_tree.get_mut(self.ct_cursor).opacity = AnimatableFloat::Value(1.0);
+            composite_tree.get_mut(self.ct_cursor).opacity = AnimatableValue::Value(1.0);
         } else {
             composite_tree.get_mut(self.ct_root).border = Some(Border {
                 thickness: 1.0,
-                color: AnimatableColor::Animated {
-                    from_value: [1.0, 1.0, 1.0, 1.0],
-                    to_value: [1.0, 1.0, 1.0, 0.5],
-                    sec_duration: (current_sec..current_sec + 0.1).into(),
-                    curve: AnimationCurve::Linear,
-                    event_on_complete: None,
-                },
+                color: BORDER_FOCUS_LIT_COLOR_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(current_sec),
                 ..Default::default()
             });
-            composite_tree.get_mut(self.ct_cursor).opacity = AnimatableFloat::Value(0.0);
+            composite_tree.get_mut(self.ct_cursor).opacity = AnimatableValue::Value(0.0);
         }
 
         composite_tree.mark_dirty(self.ct_root);
@@ -3239,7 +3237,7 @@ impl MultilineTextInputEventHandler {
             runs: vec![CompositeRectTextRun {
                 font_id: FontID::UIDefault,
                 content: self.content.borrow().clone(),
-                color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                 ..Default::default()
             }],
             horizontal_alignment: CompositeRectTextHorizontalAlignment::Start,
@@ -3296,9 +3294,9 @@ impl MultilineTextInputEventHandler {
             text_scroll_occured = true;
             cursor_display_y = self.content_visible_height - 2.0 - cr.height;
         }
-        cursor_rect.offset[0] = AnimatableFloat::Value(cursor_display_x);
-        cursor_rect.offset[1] = AnimatableFloat::Value(cursor_display_y);
-        cursor_rect.size[1] = AnimatableFloat::Value(cr.height);
+        cursor_rect.offset[0] = AnimatableValue::Value(cursor_display_x);
+        cursor_rect.offset[1] = AnimatableValue::Value(cursor_display_y);
+        cursor_rect.size[1] = AnimatableValue::Value(cr.height);
 
         #[cfg(feature = "wayland")]
         let (sx, sy) = ht_manager.translate_tree_local_to_root_autoroot(
@@ -3324,9 +3322,9 @@ impl MultilineTextInputEventHandler {
 
         if text_scroll_occured {
             composite_tree.get_mut(self.ct_text).offset[0] =
-                AnimatableFloat::Value(self.content_h_offset.get());
+                AnimatableValue::Value(self.content_h_offset.get());
             composite_tree.get_mut(self.ct_text).offset[1] =
-                AnimatableFloat::Value(self.content_v_offset.get());
+                AnimatableValue::Value(self.content_v_offset.get());
             composite_tree.mark_dirty(self.ct_text);
             self.update_preedit_underline(composite_tree, system_link);
             self.update_selection(composite_tree, system_link);
@@ -3342,7 +3340,7 @@ impl MultilineTextInputEventHandler {
             self.preedit_range_start_bytes.get()..self.preedit_range_end_bytes.get();
         if preedit_range.is_empty() {
             // no preedit
-            composite_tree.get_mut(self.ct_preedit_underline).opacity = AnimatableFloat::Value(0.0);
+            composite_tree.get_mut(self.ct_preedit_underline).opacity = AnimatableValue::Value(0.0);
             composite_tree.mark_dirty(self.ct_preedit_underline);
             return;
         }
@@ -3357,11 +3355,11 @@ impl MultilineTextInputEventHandler {
         // TODO: multiline preedit?
         let underline_rect = composite_tree.get_mut(self.ct_preedit_underline);
         underline_rect.offset[0] =
-            AnimatableFloat::Value(rects[0].left + self.content_h_offset.get());
+            AnimatableValue::Value(rects[0].left + self.content_h_offset.get());
         underline_rect.offset[1] =
-            AnimatableFloat::Value(rects[0].bottom() + self.content_v_offset.get());
-        underline_rect.size[0] = AnimatableFloat::Value(rects[0].width);
-        underline_rect.opacity = AnimatableFloat::Value(1.0);
+            AnimatableValue::Value(rects[0].bottom() + self.content_v_offset.get());
+        underline_rect.size[0] = AnimatableValue::Value(rects[0].width);
+        underline_rect.opacity = AnimatableValue::Value(1.0);
 
         composite_tree.mark_dirty(self.ct_preedit_underline);
     }
@@ -3397,17 +3395,17 @@ impl MultilineTextInputEventHandler {
             let ct = composite_tree.create(CompositeRect {
                 scale_factor: CompositeRectScaleFactor::UI,
                 offset: [
-                    AnimatableFloat::Value(r.left + self.content_h_offset.get()),
-                    AnimatableFloat::Value(r.top + self.content_v_offset.get()),
+                    AnimatableValue::Value(r.left + self.content_h_offset.get()),
+                    AnimatableValue::Value(r.top + self.content_v_offset.get()),
                 ],
                 size: [
-                    AnimatableFloat::Value(r.width),
-                    AnimatableFloat::Value(r.height),
+                    AnimatableValue::Value(r.width),
+                    AnimatableValue::Value(r.height),
                 ],
                 has_bitmap: true,
-                composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
+                composite_mode: CompositeMode::FillColor(AnimatableValue::Value(RGBAColor([
                     0.25, 0.5, 1.0, 0.5,
-                ])),
+                ]))),
                 ..Default::default()
             });
             composite_tree.add_child(self.ct_selection_base, ct);

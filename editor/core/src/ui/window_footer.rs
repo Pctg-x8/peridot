@@ -2,7 +2,7 @@ use shared::{LogicalUnit, Rect, Size};
 
 use crate::{
     rendering::composite::{
-        CompositeRect, CompositeRectText, CompositeRectTextRun, CompositeTreeRef,
+        CompositeRect, CompositeRectText, CompositeRectTextRun, CompositeTreeRef, RGBAColor,
     },
     uicore::{
         MeasureContext, RenderContext, TeardownContext, ViewLayoutStateStore, ViewRenderElements,
@@ -39,7 +39,7 @@ impl crate::uicore::View for View {
                         CompositeRectText::build()
                             .run(
                                 CompositeRectTextRun::build("Footer View".into())
-                                    .color_imm([1.0, 1.0, 1.0, 1.0]),
+                                    .color_imm(RGBAColor::WHITE_OPAQUE),
                             )
                             .vertical_middle(),
                     )

@@ -1,18 +1,13 @@
 //! UI Rect Compositioning
 
-use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bedrock::{
     self as br, CommandBufferMut, DescriptorPoolMut, Device, MemoryBound, QueueMut, RenderPass,
     ShaderModule, TypedVulkanStructure, VkHandle,
 };
 use peridot_math::{Matrix4, Matrix4F32, One, Vector3, Vector4, Zero};
-use shared::{
-    LogicalUnit, PixelsUnit, Rect, SafeF32, Size, is_beyond_of_range, range_from_len, rate_of_range,
-};
+use shared::{LogicalUnit, PixelsUnit, Rect, SafeF32, Size};
 
 use crate::{
     graphics::{
@@ -26,6 +21,9 @@ use crate::{
         vg::VectorRasterizationState,
     },
 };
+
+pub mod animation;
+pub use self::animation::*;
 
 pub const BLUR_SAMPLE_STEPS: usize = 4;
 
@@ -108,456 +106,37 @@ pub struct CompositeStreamingData {
     pub current_sec: f32,
 }
 
-const fn lerp(x: f32, a: f32, b: f32) -> f32 {
-    a + (b - a) * x
-}
-
-const fn lerp4(x: f32, [a, c, e, g]: [f32; 4], [b, d, f, h]: [f32; 4]) -> [f32; 4] {
-    [lerp(x, a, b), lerp(x, c, d), lerp(x, e, f), lerp(x, g, h)]
-}
-
-// TODO: このへんうまくまとめたいが......
-
-pub enum FloatParameter<Event> {
-    Value(f32),
-    Animated {
-        start_sec: f32,
-        end_sec: f32,
-        from_value: f32,
-        to_value: f32,
-        curve: AnimationCurve,
-        event_on_complete: Option<Event>,
-    },
-}
-impl<Event> FloatParameter<Event> {
-    pub fn evaluate(&self, current_sec: f32) -> f32 {
-        match self {
-            &Self::Value(x) => x,
-            &Self::Animated {
-                from_value,
-                to_value,
-                start_sec,
-                end_sec,
-                ref curve,
-                ..
-            } => lerp(
-                curve.interpolate((current_sec - start_sec) / (end_sec - start_sec)),
-                from_value,
-                to_value,
-            ),
-        }
+impl Lerp for f32 {
+    #[inline(always)]
+    fn lerp(x: f32, &a: &Self, &b: &Self) -> Self {
+        a + (b - a) * x
     }
 }
 
-#[derive(Clone)]
-pub struct FloatAnimationTemplate {
-    pub from_value: f32,
-    pub to_value: f32,
-    pub curve: AnimationCurve,
-    pub duration: f32,
-}
-impl FloatAnimationTemplate {
-    pub const fn flip(&self, curve: AnimationCurve) -> Self {
-        Self {
-            from_value: self.to_value,
-            to_value: self.from_value,
-            duration: self.duration,
-            curve,
-        }
+/// Represents RGBA Color: `RGBAColor([r, g, b, a])`
+#[repr(transparent)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RGBAColor(pub [f32; 4]);
+impl Lerp for RGBAColor {
+    #[inline(always)]
+    fn lerp(x: f32, a: &Self, b: &Self) -> Self {
+        let &Self([r1, g1, b1, a1]) = a;
+        let &Self([r2, g2, b2, a2]) = b;
+
+        Self([
+            f32::lerp(x, &r1, &r2),
+            f32::lerp(x, &g1, &g2),
+            f32::lerp(x, &b1, &b2),
+            f32::lerp(x, &a1, &a2),
+        ])
     }
 }
+impl RGBAColor {
+    pub const BLACK_OPAQUE: Self = Self([0.0, 0.0, 0.0, 1.0]);
+    pub const BLACK_TRANSPARENT: Self = Self([0.0; 4]);
 
-#[derive(Clone)]
-pub enum AnimatableFloat<Event> {
-    Value(f32),
-    Expression(Arc<dyn Fn(&CompositeTreeParameterStoreRender<Event>) -> f32 + Sync + Send>),
-    Animated {
-        sec_duration: core::range::Range<f32>,
-        from_value: f32,
-        to_value: f32,
-        curve: AnimationCurve,
-        event_on_complete: Option<Event>,
-    },
-}
-impl<Event: PartialEq> core::cmp::PartialEq for AnimatableFloat<Event> {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Value(v1), Self::Value(v2)) => v1.eq(v2),
-            (Self::Expression(v1), Self::Expression(v2)) => Arc::ptr_eq(v1, v2),
-            (
-                Self::Animated {
-                    sec_duration: sec_duration1,
-                    from_value: from_value1,
-                    to_value: to_value1,
-                    curve: curve1,
-                    event_on_complete: event_on_complete1,
-                },
-                Self::Animated {
-                    sec_duration: sec_duration2,
-                    from_value: from_value2,
-                    to_value: to_value2,
-                    curve: curve2,
-                    event_on_complete: event_on_complete2,
-                },
-            ) => {
-                from_value1.eq(from_value2)
-                    && to_value1.eq(to_value2)
-                    && curve1.eq(curve2)
-                    && sec_duration1.eq(sec_duration2)
-                    && event_on_complete1.eq(event_on_complete2)
-            }
-            _ => false,
-        }
-    }
-}
-impl<Event> core::fmt::Debug for AnimatableFloat<Event> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Value(x) => f.debug_tuple("AnimatableFloat::Value").field(x).finish(),
-            Self::Expression(_) => f
-                .debug_tuple("AnimatableFloat::Expression")
-                .field(&"<fn>")
-                .finish(),
-            Self::Animated {
-                sec_duration,
-                from_value,
-                to_value,
-                curve,
-                ..
-            } => f
-                .debug_struct("AnimatableFloat::Animated")
-                .field("sec_duration", sec_duration)
-                .field("from_value", from_value)
-                .field("to_value", to_value)
-                .field("curve", curve)
-                .field("event_on_complete", &"<event>")
-                .finish(),
-        }
-    }
-}
-impl<Event> AnimatableFloat<Event> {
-    pub fn from_template(template: &FloatAnimationTemplate, start_sec: f32) -> Self {
-        Self::Animated {
-            sec_duration: range_from_len(start_sec, template.duration),
-            from_value: template.from_value,
-            to_value: template.to_value,
-            curve: template.curve.clone(),
-            event_on_complete: None,
-        }
-    }
-
-    pub fn from_template_with_completion(
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-        on_complete: Event,
-    ) -> Self {
-        Self::Animated {
-            sec_duration: range_from_len(start_sec, template.duration),
-            from_value: template.from_value,
-            to_value: template.to_value,
-            curve: template.curve.clone(),
-            event_on_complete: Some(on_complete),
-        }
-    }
-
-    pub fn evaluate(
-        &self,
-        current_sec: f32,
-        parameter_store: &CompositeTreeParameterStoreRender<Event>,
-    ) -> f32 {
-        match self {
-            &Self::Value(x) => x,
-            &Self::Expression(ref x) => x(parameter_store),
-            &Self::Animated {
-                from_value,
-                to_value,
-                ref sec_duration,
-                ref curve,
-                ..
-            } => lerp(
-                curve.interpolate(rate_of_range(sec_duration, current_sec)),
-                from_value,
-                to_value,
-            ),
-        }
-    }
-
-    fn process_on_complete(&mut self, current_sec: f32, cb: impl FnOnce(Event)) {
-        if let &mut Self::Animated {
-            ref sec_duration,
-            ref mut event_on_complete,
-            ..
-        } = self
-            && is_beyond_of_range(sec_duration, current_sec)
-        {
-            if let Some(e) = event_on_complete.take() {
-                cb(e);
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-pub enum AnimatableColor<Event> {
-    Value([f32; 4]),
-    Expression(Arc<dyn Fn(&CompositeTreeParameterStoreRender<Event>) -> [f32; 4] + Sync + Send>),
-    Animated {
-        sec_duration: core::range::Range<f32>,
-        from_value: [f32; 4],
-        to_value: [f32; 4],
-        curve: AnimationCurve,
-        event_on_complete: Option<Event>,
-    },
-}
-impl<Event> core::fmt::Debug for AnimatableColor<Event> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Value(x) => f.debug_tuple("AnimatableColor::Value").field(x).finish(),
-            Self::Expression(_) => f
-                .debug_tuple("AnimatableColor::Expression")
-                .field(&"<fn>")
-                .finish(),
-            Self::Animated {
-                sec_duration,
-                from_value,
-                to_value,
-                curve,
-                ..
-            } => f
-                .debug_struct("AnimatableColor::Animated")
-                .field("sec_duration", sec_duration)
-                .field("from_value", from_value)
-                .field("to_value", to_value)
-                .field("curve", curve)
-                .field("event_on_complete", &"<event>")
-                .finish(),
-        }
-    }
-}
-impl<Event> AnimatableColor<Event> {
-    pub fn evaluate(
-        &self,
-        current_sec: f32,
-        parameter_store: &CompositeTreeParameterStoreRender<Event>,
-    ) -> [f32; 4] {
-        match self {
-            &Self::Value(x) => x,
-            &Self::Expression(ref f) => f(parameter_store),
-            &Self::Animated {
-                from_value,
-                to_value,
-                ref sec_duration,
-                ref curve,
-                ..
-            } => lerp4(
-                curve.interpolate(rate_of_range(sec_duration, current_sec)),
-                from_value,
-                to_value,
-            ),
-        }
-    }
-
-    fn process_on_complete(&mut self, current_sec: f32, cb: impl FnOnce(Event)) {
-        if let &mut Self::Animated {
-            ref sec_duration,
-            ref mut event_on_complete,
-            ..
-        } = self
-            && is_beyond_of_range(sec_duration, current_sec)
-        {
-            if let Some(e) = event_on_complete.take() {
-                cb(e);
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum AnimationCurve {
-    Linear,
-    CubicBezier { p1: (f32, f32), p2: (f32, f32) },
-}
-impl AnimationCurve {
-    // predefined curves
-    pub const EASE_OUT: Self = Self::CubicBezier {
-        p1: (0.0, 0.0),
-        p2: (0.5, 1.0),
-    };
-    pub const EASE_OUT_HARD: Self = Self::CubicBezier {
-        p1: (0.0, 0.0),
-        p2: (0.0, 1.0),
-    };
-    pub const EASE_IN: Self = Self::CubicBezier {
-        p1: (0.5, 0.0),
-        p2: (1.0, 1.0),
-    };
-    pub const EASE_IN_HARD: Self = Self::CubicBezier {
-        p1: (1.0, 0.0),
-        p2: (1.0, 1.0),
-    };
-
-    #[inline]
-    fn interpolate(&self, t: f32) -> f32 {
-        match self {
-            &AnimationCurve::Linear => t.clamp(0.0, 1.0),
-            &AnimationCurve::CubicBezier { p1, p2 } => interpolate_cubic_bezier(t, p1, p2),
-        }
-    }
-}
-
-fn interpolate_cubic_bezier(t: f32, p1: (f32, f32), p2: (f32, f32)) -> f32 {
-    // out of range
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-
-    // p01 = mix(vec2(0.0), p1, t) = p1 * t
-    // p12 = mix(p1, p2, t) = p1 * (1.0 - t) + p2 * t
-    // p23 = mix(p2, vec2(1.0), t) = p2 * (1.0 - t) + vec2(t)
-    // p012 = mix(p01, p12, t) = p01 * (1.0 - t) + p12 * t = p1 * t * (1.0 - t) + (p1 * (1.0 -t ) + p2 * t) * t =
-    // p1 * t * (1.0 - t) + p1 * t * (1.0 - t) + p2 * t * t = p1 * 2.0 * t * (1.0 - t) + p2 * t * t =
-    // p1 * (2.0 * t - 2.0 * t * t) + p2 * t * t
-    // p123 = mix(p12, p23, t) = p12 * (1.0 - t) + p23 * t = (p1 * (1.0 - t) + p2 * t) * (1.0 - t) + (p2 * (1.0 - t) + vec2(t)) * t =
-    // p1 * (1.0 - t) * (1.0 - t) + p2 * t * (1.0 - t) + p2 * (1.0 - t) * t  + vec2(t * t) =
-    // p1 * (1.0 - t) * (1.0 - t) + p2 * 2.0 * t * (1.0 - t) + vec2(t * t) =
-    // p1 * (1.0 - t) * (1.0 - t) + p2 * (2.0 * t - 2.0 * t * t) + vec2(t * t)
-    // p = mix(p012, p123, t) = p012 * (1.0 - t) + p123 * t =
-    // (p1 * (2.0 * t - 2.0 * t * t) + p2 * t * t) * (1.0 - t) + (p1 * (1.0 - t) * (1.0 - t) + p2 * (2.0 * t - 2.0 * t * t) + vec2(t * t)) * t =
-    // p1 * (2.0 * t - 2.0 * t * t) * (1.0 - t) + p2 * t * t * (1.0 - t) + p1 * t * (1.0 - t) * (1.0 - t) + p2 * t * (2.0 * t - 2.0 * t * t) + vec2(t * t * t) =
-    // p1 * 2.0 * t * (1.0 - t) * (1.0 - t) + p2 * t * t * (1.0 - t) + p1 * t * (1.0 - t) * (1.0 - t) + p2 * 2.0 * t * t * (1.0 - t) + vec2(t * t * t) =
-    // p1 * 3.0 * t * (1.0 - t) * (1.0 - t) + p2 * 3.0 * t * t * (1.0 - t) + vec2(t * t * t)
-    //
-    // (1.0 - t)^2 = 1.0^2 - 2.0 * t + t^2
-    //
-    // x = (p1.x * 3.0 * t * (1.0 - t) * (1.0 - t) + p2.x * 3.0 * t * t * (1.0 - t) + t * t * t), t = ?
-    // x = p1.x * (3.0 * t - 6.0 * t^2 + 3.0 * t^3) + p2.x * (3.0 * t^2 - 3.0 * t^3) + t^3
-    // x = (p1.x * 3.0 - p2.x * 3.0 + 1.0) * t^3 + (-p1.x * 6.0 + p2.x * 3.0) * t^2 + p1.x * 3.0 * t
-    // 0 = (p1.x * 3.0 - p2.x * 3.0 + 1.0) * t^3 + (-p1.x * 6.0 + p2.x * 3.0) * t^2 + p1.x * 3.0 * t - x
-
-    // x = (p1.x * 3.0 - p2.x * 3.0 + 1.0) * t^3 + (p2.x * 3.0 - p1.x * 6.0) * t^2 + p1.x * 3.0 * t
-    // t = ?
-    let a = p1.0 * 3.0 - p2.0 * 3.0 + 1.0;
-    let b = p2.0 * 3.0 - p1.0 * 6.0;
-    let c = p1.0 * 3.0;
-    let d = -t;
-
-    let t0 = if a == 0.0 {
-        // solve quadratic: (p2.x * 3.0 - p1.x * 6.0) * t^2 + p1.x * 3.0 * t - x = 0
-        let dq = c * c - 4.0 * b * d;
-
-        if dq < 0.0 {
-            // no value
-            return 0.0;
-        } else if dq == 0.0 {
-            // exactly one
-            -c / (2.0 * b)
-        } else {
-            // select correct value
-            let t1 = -c + dq.sqrt() / (2.0 * b);
-            let t2 = -c - dq.sqrt() / (2.0 * b);
-
-            if 0.0 <= t2 && t2 <= 1.0 {
-                t2
-            } else {
-                t1.clamp(0.0, 1.0)
-            }
-        }
-    } else {
-        // solve cubic: https://peter-shepherd.com/personal_development/mathematics/polynomials/cubicAlgebra.htm
-        let a1 = b / a;
-        let b1 = c / a;
-        let c1 = d / a;
-        let p = (3.0 * b1 - a1 * a1) / 3.0;
-        let q = (2.0 * a1 * a1 * a1 - 9.0 * a1 * b1 + 27.0 * c1) / 27.0;
-
-        if p == 0.0 {
-            if q == 0.0 {
-                0.0
-            } else {
-                let t1 = (-q).cbrt() - a1 / 3.0;
-                let t2 = (-q).cbrt() * (-0.5 * 3.0f32.sqrt() / 2.0) - a1 / 3.0;
-                let t3 = (-q).cbrt() * (-0.5 - 3.0f32.sqrt() / 2.0) - a1 / 3.0;
-
-                if 0.0 <= t3 && t3 <= 1.0 {
-                    t3
-                } else if 0.0 <= t2 && t2 <= 1.0 {
-                    t2
-                } else {
-                    t1.clamp(0.0, 1.0)
-                }
-            }
-        } else {
-            if q == 0.0 {
-                let t1 = -a1 / 3.0;
-                let t2 = (-p).sqrt() - a1 / 3.0;
-                let t3 = -(-p).sqrt() - a1 / 3.0;
-
-                if 0.0 <= t3 && t3 <= 1.0 {
-                    t3
-                } else if 0.0 <= t2 && t2 <= 1.0 {
-                    t2
-                } else {
-                    t1.clamp(0.0, 1.0)
-                }
-            } else {
-                let dc = (q * q) / 4.0 + (p * p * p) / 27.0;
-
-                if dc == 0.0 {
-                    // two reals
-                    let t1 = 2.0 * (-q / 2.0).cbrt() - a1 / 3.0;
-                    let t2 = (q / 2.0).cbrt() - a1 / 3.0;
-
-                    if 0.0 <= t2 && t2 <= 1.0 {
-                        t2
-                    } else {
-                        t1.clamp(0.0, 1.0)
-                    }
-                } else if dc > 0.0 {
-                    // one real and two img
-                    let u1 = (-(q / 2.0) + dc.sqrt()).cbrt();
-                    let v1 = (q / 2.0 + dc.sqrt()).cbrt();
-
-                    let t1 = u1 - v1 - a1 / 3.0;
-                    let t2 = -0.5 * (u1 - v1) + (u1 + v1) * 3.0f32.sqrt() / 2.0 - a1 / 3.0;
-                    let t3 = -0.5 * (u1 - v1) - (u1 + v1) * 3.0f32.sqrt() / 2.0 - a1 / 3.0;
-
-                    if 0.0 <= t3 && t3 <= 1.0 {
-                        t3
-                    } else if 0.0 <= t2 && t2 <= 1.0 {
-                        t2
-                    } else {
-                        t1.clamp(0.0, 1.0)
-                    }
-                } else {
-                    // irreducible case
-                    let r = (-p / 3.0).powi(3).sqrt();
-                    let phi = (-q / (2.0 * r)).acos();
-
-                    let t1 = 2.0 * r.cbrt() * (phi / 3.0).cos() - a1 / 3.0;
-                    let t2 =
-                        2.0 * r.cbrt() * ((phi + core::f32::consts::TAU) / 3.0).cos() - a1 / 3.0;
-                    let t3 = 3.0 * r.cbrt() * ((phi + core::f32::consts::TAU * 2.0) / 3.0).cos()
-                        - a1 / 3.0;
-
-                    if 0.0 <= t3 && t3 <= 1.0 {
-                        t3
-                    } else if 0.0 <= t2 && t2 <= 1.0 {
-                        t2
-                    } else {
-                        t1.clamp(0.0, 1.0)
-                    }
-                }
-            }
-        }
-    };
-
-    // y = (p1.y * 3.0 - p2.y * 3.0 + 1.0) * t^3 + (p2.y * 3.0 - p1.y * 6.0) * t^2 + p1.y * 3.0 * t
-    (p1.1 * 3.0 - p2.1 * 3.0 + 1.0) * t0.powi(3)
-        + (p2.1 * 3.0 - p1.1 * 6.0) * t0.powi(2)
-        + p1.1 * 3.0 * t0
+    pub const WHITE_OPAQUE: Self = Self([1.0; 4]);
+    pub const WHITE_TRANSPARENT: Self = Self([1.0, 1.0, 1.0, 0.0]);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -600,7 +179,7 @@ pub enum CompositeRectTextVerticalAlignment {
 pub struct CompositeRectTextRun<Event> {
     pub font_id: FontID,
     pub content: String,
-    pub color: AnimatableColor<Event>,
+    pub color: AnimatableValue<RGBAColor, Event>,
     pub spacing_inline_start: f32,
 }
 impl<Event> Default for CompositeRectTextRun<Event> {
@@ -608,7 +187,7 @@ impl<Event> Default for CompositeRectTextRun<Event> {
         Self {
             font_id: Default::default(),
             content: Default::default(),
-            color: AnimatableColor::Value([0.0, 0.0, 0.0, 1.0]),
+            color: AnimatableValue::Value(RGBAColor::BLACK_OPAQUE),
             spacing_inline_start: 0.0,
         }
     }
@@ -640,8 +219,8 @@ impl<Event> From<CompositeRectTextRunBuilder<Event>> for CompositeRectTextRun<Ev
     }
 }
 impl<Event> CompositeRectTextRunBuilder<Event> {
-    pub fn color_imm(mut self, color: [f32; 4]) -> Self {
-        self.0.color = AnimatableColor::Value(color);
+    pub fn color_imm(mut self, color: RGBAColor) -> Self {
+        self.0.color = AnimatableValue::Value(color);
         self
     }
 
@@ -766,14 +345,14 @@ impl CornerRadius {
 #[derive(Debug, Clone)]
 pub struct Border<Event> {
     pub thickness: f32,
-    pub color: AnimatableColor<Event>,
+    pub color: AnimatableValue<RGBAColor, Event>,
     pub break_pattern: [f32; 2],
 }
 impl<Event> Default for Border<Event> {
     fn default() -> Self {
         Self {
             thickness: 0.0,
-            color: AnimatableColor::Value([0.0, 0.0, 0.0, 0.0]),
+            color: AnimatableValue::Value(RGBAColor::BLACK_TRANSPARENT),
             break_pattern: [0.0, 0.0],
         }
     }
@@ -793,27 +372,30 @@ pub enum CompositeMode<Event> {
     /// テクスチャの内容を直接描画
     DirectSourceOver(CompositeTexture),
     /// マスクテクスチャに色を付けて描画
-    ColorTint(AnimatableColor<Event>, CompositeTexture),
+    ColorTint(AnimatableValue<RGBAColor, Event>, CompositeTexture),
     /// 矩形を塗りつぶし
-    FillColor(AnimatableColor<Event>),
+    FillColor(AnimatableValue<RGBAColor, Event>),
     /// マスクテクスチャに色を付けて描画 背景ブラーと合成
     ColorTintBackdropBlur(
-        AnimatableColor<Event>,
-        AnimatableFloat<Event>,
+        AnimatableValue<RGBAColor, Event>,
+        AnimatableValue<f32, Event>,
         CompositeTexture,
     ),
     /// 矩形を塗りつぶし 背景ブラーと合成
-    FillColorBackdropBlur(AnimatableColor<Event>, AnimatableFloat<Event>),
+    FillColorBackdropBlur(
+        AnimatableValue<RGBAColor, Event>,
+        AnimatableValue<f32, Event>,
+    ),
     /// 直線グラデーションで矩形を塗りつぶし
     FillLinearGradient(GradientRef),
     /// 円形グラデーションで矩形を塗りつぶし
     FillRadialGradient(GradientRef),
     /// 角グラデーションで矩形を塗りつぶし 引数に指定する色は左上のもの
-    FillCornerGradient(GradientRef, AnimatableColor<Event>),
+    FillCornerGradient(GradientRef, AnimatableValue<RGBAColor, Event>),
     // TODO: このへんの特殊対応はなんか汎用化したい シェーダ指定できるようにするか......？
     /// 特殊対応: ColorPicker用 内部のグラデーションボックス
     /// 引数には右上の色（ベースカラー）を入れる
-    ColorPickerGradientBox(AnimatableColor<Event>),
+    ColorPickerGradientBox(AnimatableValue<RGBAColor, Event>),
 }
 impl<Event> CompositeMode<Event> {
     const fn shader_mode_value(&self) -> f32 {
@@ -928,13 +510,13 @@ pub struct CompositeRect<Event> {
     pub active: bool,
     // transform
     pub scale_factor: CompositeRectScaleFactor,
-    pub offset: [AnimatableFloat<Event>; 2],
-    pub size: [AnimatableFloat<Event>; 2],
+    pub offset: [AnimatableValue<f32, Event>; 2],
+    pub size: [AnimatableValue<f32, Event>; 2],
     pub relative_offset_adjustment: [f32; 2],
     pub relative_size_adjustment: [f32; 2],
     pub pivot: [f32; 2],
-    pub scale_x: AnimatableFloat<Event>,
-    pub scale_y: AnimatableFloat<Event>,
+    pub scale_x: AnimatableValue<f32, Event>,
+    pub scale_y: AnimatableValue<f32, Event>,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     // visual
@@ -944,7 +526,7 @@ pub struct CompositeRect<Event> {
     pub corner_radius: CornerRadius,
     pub border: Option<Border<Event>>,
     pub softedge: f32,
-    pub opacity: AnimatableFloat<Event>,
+    pub opacity: AnimatableValue<f32, Event>,
     // text
     pub text: Option<CompositeRectText<Event>>,
     // clip
@@ -959,17 +541,19 @@ impl<Event> Default for CompositeRect<Event> {
             corner_radius: CornerRadius::default(),
             border: None,
             softedge: 0.0,
-            offset: [const { AnimatableFloat::Value(0.0) }; 2],
-            size: [const { AnimatableFloat::Value(0.0) }; 2],
+            offset: [const { AnimatableValue::Value(0.0) }; 2],
+            size: [const { AnimatableValue::Value(0.0) }; 2],
             relative_offset_adjustment: [0.0, 0.0],
             relative_size_adjustment: [0.0, 0.0],
             clip_child: None,
-            composite_mode: CompositeMode::FillColor(AnimatableColor::Value([0.0; 4])),
+            composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                RGBAColor::BLACK_TRANSPARENT,
+            )),
             custom_render_token: None,
-            opacity: AnimatableFloat::Value(1.0),
+            opacity: AnimatableValue::Value(1.0),
             pivot: [0.5; 2],
-            scale_x: AnimatableFloat::Value(1.0),
-            scale_y: AnimatableFloat::Value(1.0),
+            scale_x: AnimatableValue::Value(1.0),
+            scale_y: AnimatableValue::Value(1.0),
             text: None,
             parent: None,
             children: Vec::new(),
@@ -1022,29 +606,33 @@ impl<Event> CompositeRectBuilder<Event> {
         self
     }
 
-    pub fn offset(mut self, x: AnimatableFloat<Event>, y: AnimatableFloat<Event>) -> Self {
+    pub fn offset(
+        mut self,
+        x: AnimatableValue<f32, Event>,
+        y: AnimatableValue<f32, Event>,
+    ) -> Self {
         self.temp.offset = [x, y];
         self
     }
 
     #[inline(always)]
     pub fn offset_imm(self, x: f32, y: f32) -> Self {
-        self.offset(AnimatableFloat::Value(x), AnimatableFloat::Value(y))
+        self.offset(AnimatableValue::Value(x), AnimatableValue::Value(y))
     }
 
     pub fn size_imm(mut self, w: f32, h: f32) -> Self {
-        self.temp.size = [AnimatableFloat::Value(w), AnimatableFloat::Value(h)];
+        self.temp.size = [AnimatableValue::Value(w), AnimatableValue::Value(h)];
         self
     }
 
     pub fn rect_imm(mut self, r: Rect<LogicalUnit>) -> Self {
         self.temp.offset = [
-            AnimatableFloat::Value(r.left),
-            AnimatableFloat::Value(r.top),
+            AnimatableValue::Value(r.left),
+            AnimatableValue::Value(r.top),
         ];
         self.temp.size = [
-            AnimatableFloat::Value(r.width),
-            AnimatableFloat::Value(r.height),
+            AnimatableValue::Value(r.width),
+            AnimatableValue::Value(r.height),
         ];
         self
     }
@@ -1086,14 +674,14 @@ impl<Event> CompositeRectBuilder<Event> {
 
     #[inline(always)]
     pub fn centering(mut self) -> Self {
-        let [AnimatableFloat::Value(w), AnimatableFloat::Value(h)] = self.temp.size else {
+        let [AnimatableValue::Value(w), AnimatableValue::Value(h)] = self.temp.size else {
             panic!("cannot compute centering for animated size");
         };
 
         self.temp.relative_offset_adjustment = [0.5, 0.5];
         self.temp.offset = [
-            AnimatableFloat::Value(-w * 0.5),
-            AnimatableFloat::Value(-h * 0.5),
+            AnimatableValue::Value(-w * 0.5),
+            AnimatableValue::Value(-h * 0.5),
         ];
         self
     }
@@ -1105,28 +693,28 @@ impl<Event> CompositeRectBuilder<Event> {
     }
 
     #[inline(always)]
-    pub fn composite_fill_color_imm(self, color: [f32; 4]) -> Self {
-        self.composite(CompositeMode::FillColor(AnimatableColor::Value(color)))
+    pub fn composite_fill_color_imm(self, color: RGBAColor) -> Self {
+        self.composite(CompositeMode::FillColor(AnimatableValue::Value(color)))
     }
 
-    pub fn opacity(mut self, opacity: AnimatableFloat<Event>) -> Self {
+    pub fn opacity(mut self, opacity: AnimatableValue<f32, Event>) -> Self {
         self.temp.opacity = opacity;
         self
     }
 
     #[inline(always)]
     pub fn opacity_imm(self, opacity: f32) -> Self {
-        self.opacity(AnimatableFloat::Value(opacity))
+        self.opacity(AnimatableValue::Value(opacity))
     }
 
     #[inline(always)]
-    pub fn opacity_anim(self, template: &FloatAnimationTemplate, start_sec: f32) -> Self {
-        self.opacity(AnimatableFloat::from_template(template, start_sec))
+    pub fn opacity_anim(self, template: AnimationTemplate<f32>, start_sec: f32) -> Self {
+        self.opacity(AnimatableValue::from_template(template, start_sec))
     }
 
     #[inline(always)]
     pub fn scale_x_imm(mut self, x: f32) -> Self {
-        self.temp.scale_x = AnimatableFloat::Value(x);
+        self.temp.scale_x = AnimatableValue::Value(x);
         self
     }
 
@@ -1210,7 +798,7 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
         self
     }
 
-    pub fn offset(mut self, x: AnimatableFloat<Event>, y: AnimatableFloat<Event>) -> Self
+    pub fn offset(mut self, x: AnimatableValue<f32, Event>, y: AnimatableValue<f32, Event>) -> Self
     where
         Event: PartialEq,
     {
@@ -1225,7 +813,7 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
     where
         Event: PartialEq,
     {
-        self.offset(AnimatableFloat::Value(x), AnimatableFloat::Value(y))
+        self.offset(AnimatableValue::Value(x), AnimatableValue::Value(y))
     }
 
     #[inline(always)]
@@ -1237,7 +825,7 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
             .size_imm(rect.width, rect.height)
     }
 
-    pub fn y(mut self, v: AnimatableFloat<Event>) -> Self {
+    pub fn y(mut self, v: AnimatableValue<f32, Event>) -> Self {
         unsafe { &mut *self.target }.offset[1] = v;
         self.dirty = true;
         self
@@ -1245,19 +833,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
 
     #[inline(always)]
     pub fn y_imm(self, v: f32) -> Self {
-        self.y(AnimatableFloat::Value(v))
+        self.y(AnimatableValue::Value(v))
     }
 
-    #[inline(always)]
-    pub fn y_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self {
-        self.y(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    pub fn x(mut self, v: AnimatableFloat<Event>) -> Self {
+    pub fn x(mut self, v: AnimatableValue<f32, Event>) -> Self {
         unsafe { &mut *self.target }.offset[0] = v;
         self.dirty = true;
         self
@@ -1265,19 +844,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
 
     #[inline(always)]
     pub fn x_imm(self, v: f32) -> Self {
-        self.x(AnimatableFloat::Value(v))
+        self.x(AnimatableValue::Value(v))
     }
 
-    #[inline(always)]
-    pub fn x_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self {
-        self.x(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    pub fn size(mut self, w: AnimatableFloat<Event>, h: AnimatableFloat<Event>) -> Self
+    pub fn size(mut self, w: AnimatableValue<f32, Event>, h: AnimatableValue<f32, Event>) -> Self
     where
         Event: PartialEq,
     {
@@ -1292,10 +862,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
     where
         Event: PartialEq,
     {
-        self.size(AnimatableFloat::Value(w), AnimatableFloat::Value(h))
+        self.size(AnimatableValue::Value(w), AnimatableValue::Value(h))
     }
 
-    pub fn width(mut self, v: AnimatableFloat<Event>) -> Self {
+    pub fn width(mut self, v: AnimatableValue<f32, Event>) -> Self {
         unsafe { &mut *self.target }.size[0] = v;
         self.dirty = true;
         self
@@ -1303,19 +873,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
 
     #[inline(always)]
     pub fn width_imm(self, v: f32) -> Self {
-        self.width(AnimatableFloat::Value(v))
+        self.width(AnimatableValue::Value(v))
     }
 
-    #[inline(always)]
-    pub fn width_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self {
-        self.width(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    pub fn height(mut self, v: AnimatableFloat<Event>) -> Self {
+    pub fn height(mut self, v: AnimatableValue<f32, Event>) -> Self {
         unsafe { &mut *self.target }.size[1] = v;
         self.dirty = true;
         self
@@ -1323,19 +884,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
 
     #[inline(always)]
     pub fn height_imm(self, v: f32) -> Self {
-        self.height(AnimatableFloat::Value(v))
+        self.height(AnimatableValue::Value(v))
     }
 
-    #[inline(always)]
-    pub fn height_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self {
-        self.height(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    pub fn scale_x(mut self, v: AnimatableFloat<Event>) -> Self {
+    pub fn scale_x(mut self, v: AnimatableValue<f32, Event>) -> Self {
         unsafe { &mut *self.target }.scale_x = v;
         self.dirty = true;
         self
@@ -1343,19 +895,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
 
     #[inline(always)]
     pub fn scale_x_imm(self, v: f32) -> Self {
-        self.scale_x(AnimatableFloat::Value(v))
+        self.scale_x(AnimatableValue::Value(v))
     }
 
-    #[inline(always)]
-    pub fn scale_x_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self {
-        self.scale_x(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    pub fn scale_y(mut self, v: AnimatableFloat<Event>) -> Self {
+    pub fn scale_y(mut self, v: AnimatableValue<f32, Event>) -> Self {
         unsafe { &mut *self.target }.scale_y = v;
         self.dirty = true;
         self
@@ -1363,19 +906,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
 
     #[inline(always)]
     pub fn scale_y_imm(self, v: f32) -> Self {
-        self.scale_y(AnimatableFloat::Value(v))
+        self.scale_y(AnimatableValue::Value(v))
     }
 
-    #[inline(always)]
-    pub fn scale_y_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self {
-        self.scale_y(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    pub fn scale(mut self, v: AnimatableFloat<Event>) -> Self
+    pub fn scale(mut self, v: AnimatableValue<f32, Event>) -> Self
     where
         Event: Clone,
     {
@@ -1390,22 +924,10 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
     where
         Event: Clone,
     {
-        self.scale(AnimatableFloat::Value(v))
+        self.scale(AnimatableValue::Value(v))
     }
 
-    #[inline(always)]
-    pub fn scale_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self
-    where
-        Event: Clone,
-    {
-        self.scale(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    pub fn opacity(mut self, v: AnimatableFloat<Event>) -> Self {
+    pub fn opacity(mut self, v: AnimatableValue<f32, Event>) -> Self {
         unsafe { &mut *self.target }.opacity = v;
         self.dirty = true;
         self
@@ -1413,30 +935,7 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
 
     #[inline(always)]
     pub fn opacity_imm(self, v: f32) -> Self {
-        self.opacity(AnimatableFloat::Value(v))
-    }
-
-    #[inline(always)]
-    pub fn opacity_animated_from_template(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-    ) -> Self {
-        self.opacity(AnimatableFloat::from_template(template, start_sec))
-    }
-
-    #[inline(always)]
-    pub fn opacity_animated_from_template_with_completion(
-        self,
-        template: &FloatAnimationTemplate,
-        start_sec: f32,
-        on_complete: Event,
-    ) -> Self {
-        self.opacity(AnimatableFloat::from_template_with_completion(
-            template,
-            start_sec,
-            on_complete,
-        ))
+        self.opacity(AnimatableValue::Value(v))
     }
 
     pub fn has_bitmap(mut self, has: bool) -> Self {
@@ -1463,7 +962,7 @@ impl<'r, Event> CompositeRectModificationChain<'r, Event> {
         self
     }
 
-    pub fn border_color(mut self, v: AnimatableColor<Event>) -> Self {
+    pub fn border_color(mut self, v: AnimatableValue<RGBAColor, Event>) -> Self {
         unsafe { &mut *self.target }
             .border
             .get_or_insert_default()
@@ -1973,12 +1472,12 @@ pub struct GradientRef(u32);
 pub struct CompositeTreeFloatParameterRef(usize);
 
 enum DirtyFloatParameter<Event> {
-    Modified(FloatParameter<Event>),
+    Modified(Parameter<f32, Event>),
     Deleted,
 }
 
 pub struct CompositeTreeParameterStoreRender<Event> {
-    float_parameters: Vec<FloatParameter<Event>>,
+    float_parameters: Vec<Parameter<f32, Event>>,
     float_values: Vec<f32>,
 }
 impl<Event> CompositeTreeParameterStoreRender<Event> {
@@ -2003,7 +1502,7 @@ impl<Event> CompositeTreeParameterStoreRender<Event> {
 
 struct CompositeTreeParameterStoreSyncBuffer<Event> {
     dirty_float_parameters: Vec<(usize, DirtyFloatParameter<Event>)>,
-    push_float_parameters: Vec<FloatParameter<Event>>,
+    push_float_parameters: Vec<Parameter<f32, Event>>,
 }
 impl<Event> CompositeTreeParameterStoreSyncBuffer<Event> {
     pub fn clean(&mut self, render: &mut CompositeTreeParameterStoreRender<Event>) {
@@ -2028,12 +1527,12 @@ impl<Event> CompositeTreeParameterStoreSyncBuffer<Event> {
 
 pub struct CompositeTreeParameterStore<Event> {
     dirty_float_parameters: HashMap<usize, DirtyFloatParameter<Event>>,
-    push_float_parameters: Vec<FloatParameter<Event>>,
+    push_float_parameters: Vec<Parameter<f32, Event>>,
     unused_float_parameters: BTreeSet<usize>,
     float_parameter_store_size: usize,
 }
 impl<Event> CompositeTreeParameterStore<Event> {
-    pub fn alloc_float(&mut self, init: FloatParameter<Event>) -> CompositeTreeFloatParameterRef {
+    pub fn alloc_float(&mut self, init: Parameter<f32, Event>) -> CompositeTreeFloatParameterRef {
         if let Some(x) = self.unused_float_parameters.pop_first() {
             self.dirty_float_parameters
                 .insert(x, DirtyFloatParameter::Modified(init));
@@ -2052,7 +1551,7 @@ impl<Event> CompositeTreeParameterStore<Event> {
             .insert(r.0, DirtyFloatParameter::Deleted);
     }
 
-    pub fn set_float(&mut self, r: CompositeTreeFloatParameterRef, a: FloatParameter<Event>) {
+    pub fn set_float(&mut self, r: CompositeTreeFloatParameterRef, a: Parameter<f32, Event>) {
         self.dirty_float_parameters
             .insert(r.0, DirtyFloatParameter::Modified(a));
     }
@@ -2593,7 +2092,7 @@ impl<Event> CompositeTreeRender<Event> {
 
             let border_color = match r.border {
                 Some(ref b) => b.color.evaluate(current_sec, &self.parameter_store),
-                None => [0.0; 4],
+                None => RGBAColor::BLACK_TRANSPARENT,
             };
 
             r.perform_complete_event(current_sec, &mut on_event);
@@ -2669,7 +2168,7 @@ impl<Event> CompositeTreeRender<Event> {
                             | CompositeMode::FillColorBackdropBlur(ref t, _)
                             | CompositeMode::FillCornerGradient(_, ref t)
                             | CompositeMode::ColorPickerGradientBox(ref t) => {
-                                t.evaluate(current_sec, &self.parameter_store)
+                                t.evaluate(current_sec, &self.parameter_store).0
                             }
                             CompositeMode::DirectSourceOver(_)
                             | CompositeMode::FillLinearGradient(_)
@@ -2687,7 +2186,7 @@ impl<Event> CompositeTreeRender<Event> {
                             r.corner_radius.left_bottom[1] * scale_factor,
                             r.corner_radius.right_bottom[1] * scale_factor,
                         ],
-                        border_color,
+                        border_color: border_color.0,
                         border_thickness: r
                             .border
                             .as_ref()
@@ -2809,7 +2308,8 @@ impl<Event> CompositeTreeRender<Event> {
                             // TODO: color by run
                             color_tint: t.runs[0]
                                 .color
-                                .evaluate(current_sec, &self.parameter_store),
+                                .evaluate(current_sec, &self.parameter_store)
+                                .0,
                             corner_radius_x: [0.0; 4],
                             corner_radius_y: [0.0; 4],
                             border_thickness: 0.0,

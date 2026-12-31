@@ -16,9 +16,9 @@ use crate::{
     },
     rendering::{
         composite::{
-            AnimatableColor, AnimationCurve, CompositeMode, CompositeRect, CompositeRectText,
-            CompositeRectTextRun, CompositeTree, CompositeTreeRef, CornerRadius,
-            FloatAnimationTemplate, Gradient, GradientRef,
+            AnimationCurve, AnimationTemplate, CompositeMode, CompositeRect, CompositeRectText,
+            CompositeRectTextRun, CompositeTree, CompositeTreeRef, CornerRadius, Gradient,
+            GradientRef, RGBAColor,
         },
         text::{FontID, TextLayout},
     },
@@ -174,20 +174,50 @@ impl PaneGroupTabView {
         }
     }
 
-    const UNDERLINE_ACTIVATE_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+    const UNDERLINE_ACTIVATE_ANIM: AnimationTemplate<f32> = AnimationTemplate {
         from_value: 0.0,
         to_value: 1.0,
         curve: AnimationCurve::Linear,
         duration: 0.1,
     };
-    const UNDERLINE_ACTIVATE_SCALEX_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+    const UNDERLINE_ACTIVATE_SCALEX_ANIM: AnimationTemplate<f32> = AnimationTemplate {
         from_value: 0.0,
         to_value: 1.0,
         curve: AnimationCurve::EASE_OUT_HARD,
         duration: 0.2,
     };
-    const UNDERLINE_DEACTIVATE_SCALEX_ANIM: FloatAnimationTemplate =
-        Self::UNDERLINE_ACTIVATE_SCALEX_ANIM.flip(AnimationCurve::EASE_IN);
+    const UNDERLINE_DEACTIVATE_SCALEX_ANIM: AnimationTemplate<f32> = AnimationTemplate {
+        from_value: 1.0,
+        to_value: 0.0,
+        curve: AnimationCurve::EASE_IN,
+        duration: Self::UNDERLINE_ACTIVATE_SCALEX_ANIM.duration,
+    };
+
+    const ACTIVE_BG_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.1]),
+        duration: 0.2,
+        curve: AnimationCurve::Linear,
+    };
+    const ACTIVE_BG_UNLIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.1]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        duration: Self::ACTIVE_BG_LIT_ANIM.duration,
+        curve: AnimationCurve::Linear,
+    };
+
+    const HOVER_BG_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.25]),
+        duration: 0.1,
+        curve: AnimationCurve::Linear,
+    };
+    const HOVER_BG_UNLIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.25]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        duration: Self::HOVER_BG_LIT_ANIM.duration,
+        curve: AnimationCurve::Linear,
+    };
 }
 impl View for PaneGroupTabView {
     fn render(
@@ -209,42 +239,37 @@ impl View for PaneGroupTabView {
                     if self.active {
                         ctx.composite_tree
                             .begin_mod_chain(e.ct_underline)
-                            .scale_x_animated_from_template(
-                                &Self::UNDERLINE_ACTIVATE_SCALEX_ANIM,
-                                ctx.current_sec,
+                            .scale_x(
+                                Self::UNDERLINE_ACTIVATE_SCALEX_ANIM
+                                    .clone()
+                                    .into_value(ctx.current_sec),
                             )
-                            .opacity_animated_from_template(
-                                &Self::UNDERLINE_ACTIVATE_ANIM,
-                                ctx.current_sec,
+                            .opacity(
+                                Self::UNDERLINE_ACTIVATE_ANIM
+                                    .clone()
+                                    .into_value(ctx.current_sec),
                             )
                             .apply();
                         ctx.composite_tree
                             .begin_mod_chain(e.ct_active)
-                            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                                from_value: [1.0, 1.0, 1.0, 0.0],
-                                to_value: [1.0, 1.0, 1.0, 0.1],
-                                sec_duration: (ctx.current_sec..ctx.current_sec + 0.2).into(),
-                                curve: AnimationCurve::Linear,
-                                event_on_complete: None,
-                            }))
+                            .composite_mode(CompositeMode::FillColor(
+                                Self::ACTIVE_BG_LIT_ANIM.into_value(ctx.current_sec),
+                            ))
                             .apply();
                     } else {
                         ctx.composite_tree
                             .begin_mod_chain(e.ct_underline)
-                            .scale_x_animated_from_template(
-                                &Self::UNDERLINE_DEACTIVATE_SCALEX_ANIM,
-                                ctx.current_sec,
+                            .scale_x(
+                                Self::UNDERLINE_DEACTIVATE_SCALEX_ANIM
+                                    .clone()
+                                    .into_value(ctx.current_sec),
                             )
                             .apply();
                         ctx.composite_tree
                             .begin_mod_chain(e.ct_active)
-                            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                                from_value: [1.0, 1.0, 1.0, 0.1],
-                                to_value: [1.0, 1.0, 1.0, 0.0],
-                                sec_duration: (ctx.current_sec..ctx.current_sec + 0.2).into(),
-                                curve: AnimationCurve::Linear,
-                                event_on_complete: None,
-                            }))
+                            .composite_mode(CompositeMode::FillColor(
+                                Self::ACTIVE_BG_UNLIT_ANIM.into_value(ctx.current_sec),
+                            ))
                             .apply();
                     }
                 }
@@ -262,13 +287,13 @@ impl View for PaneGroupTabView {
                 let ct_root = CompositeRect::build()
                     .offset_imm(self.place.x, self.place.y)
                     .size_imm(size.width, size.height)
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.0])
+                    .composite_fill_color_imm(RGBAColor::WHITE_TRANSPARENT)
                     .corner_radius(CornerRadius::all(DESIGN_METRICS.tab_rounding))
                     .text(
                         CompositeRectText::build()
                             .run(
                                 CompositeRectTextRun::build(self.label.clone())
-                                    .color_imm([1.0, 1.0, 1.0, 1.0]),
+                                    .color_imm(RGBAColor::WHITE_OPAQUE),
                             )
                             .vertical_middle()
                             .horizontal_middle(),
@@ -276,7 +301,12 @@ impl View for PaneGroupTabView {
                     .create(ctx.composite_tree);
                 let ct_active = CompositeRect::build()
                     .expand_full()
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, if self.active { 0.1 } else { 0.0 }])
+                    .composite_fill_color_imm(RGBAColor([
+                        1.0,
+                        1.0,
+                        1.0,
+                        if self.active { 0.1 } else { 0.0 },
+                    ]))
                     .corner_radius(CornerRadius::all(DESIGN_METRICS.tab_rounding))
                     .create(ctx.composite_tree);
                 let ct_underline = CompositeRect::build()
@@ -369,13 +399,11 @@ impl HitTestTreeActionHandler for PaneGroupTabEventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.25],
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                PaneGroupTabView::HOVER_BG_LIT_ANIM
+                    .clone()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -390,13 +418,11 @@ impl HitTestTreeActionHandler for PaneGroupTabEventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.25],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                PaneGroupTabView::HOVER_BG_UNLIT_ANIM
+                    .clone()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION

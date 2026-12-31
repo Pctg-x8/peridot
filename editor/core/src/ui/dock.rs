@@ -9,7 +9,7 @@ use crate::{
         InputEventContext, KeyboardFocusTokenRegistry,
         hittest::{HitTestTreeData, HitTestTreeManager, HitTestTreeRef},
     },
-    rendering::composite::{CompositeRect, CompositeTree, CompositeTreeRef},
+    rendering::composite::{CompositeRect, CompositeTree, CompositeTreeRef, RGBAColor},
     ui::{
         WindowRootView,
         dock::tab::{
@@ -1784,7 +1784,7 @@ impl View for PaneGroupContainerView {
                 // first render
                 let ct_root = CompositeRect::build()
                     .rect_imm(layout_rect.clone())
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.0625])
+                    .composite_fill_color_imm(RGBAColor([1.0, 1.0, 1.0, 0.0625]))
                     .clip_child_hard()
                     .create(ctx.composite_tree);
                 let ht_root = HitTestTreeData::build()

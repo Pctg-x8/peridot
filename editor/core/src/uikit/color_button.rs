@@ -11,8 +11,8 @@ use crate::{
         },
     },
     rendering::composite::{
-        AnimatableColor, Border, CompositeMode, CompositeRect, CompositeTexture, CompositeTreeRef,
-        CornerRadius, TextureMappingMode, TextureType,
+        AnimatableValue, Border, CompositeMode, CompositeRect, CompositeTexture, CompositeTreeRef,
+        CornerRadius, RGBAColor, TextureMappingMode, TextureType,
     },
     uicore::{
         CustomFlyoutViewOpenRequest, FlyoutSurfacePresenter, FlyoutSurfacePresenterConstructor,
@@ -61,12 +61,14 @@ impl View for EditableColorButtonView {
             Some(ref e) => {
                 ctx.composite_tree
                     .begin_mod_chain(e.ct_color)
-                    .composite_mode(CompositeMode::FillColor(AnimatableColor::Value([
-                        e.color.get() as u8 as f32 / 255.0,
-                        (e.color.get() >> 8) as u8 as f32 / 255.0,
-                        (e.color.get() >> 16) as u8 as f32 / 255.0,
-                        (e.color.get() >> 24) as u8 as f32 / 255.0,
-                    ])))
+                    .composite_mode(CompositeMode::FillColor(AnimatableValue::Value(RGBAColor(
+                        [
+                            e.color.get() as u8 as f32 / 255.0,
+                            (e.color.get() >> 8) as u8 as f32 / 255.0,
+                            (e.color.get() >> 16) as u8 as f32 / 255.0,
+                            (e.color.get() >> 24) as u8 as f32 / 255.0,
+                        ],
+                    ))))
                     .apply();
                 ctx.composite_tree
                     .begin_mod_chain(e.ct_root)
@@ -87,10 +89,10 @@ impl View for EditableColorButtonView {
 
                 let ct_root = CompositeRect::build()
                     .rect_imm(layout_rect.clone())
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.0])
+                    .composite_fill_color_imm(RGBAColor::WHITE_TRANSPARENT)
                     .border(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                        color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                         ..Default::default()
                     })
                     .corner_radius(CornerRadius::all(8.0))
@@ -111,12 +113,12 @@ impl View for EditableColorButtonView {
                     .create(ctx.composite_tree);
                 let ct_color = CompositeRect::build()
                     .expand_full()
-                    .composite_fill_color_imm([
+                    .composite_fill_color_imm(RGBAColor([
                         self.color as u8 as f32 / 255.0,
                         (self.color >> 8) as u8 as f32 / 255.0,
                         (self.color >> 16) as u8 as f32 / 255.0,
                         (self.color >> 24) as u8 as f32 / 255.0,
-                    ])
+                    ]))
                     .create(ctx.composite_tree);
                 let ht_root = HitTestTreeData::build()
                     .rect(layout_rect)
