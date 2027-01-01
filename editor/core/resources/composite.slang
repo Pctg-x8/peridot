@@ -66,16 +66,6 @@ struct CompositeInstanceData {
   inline func globalUV(p01: float2)->float2 {
     return p01 * this.uvSTStatic.xy + this.uvSTStatic.zw;
   }
-
-  private inline func computeAnimatedValue(currentSec: float, fromValue: float,
-                                           toValue: float, curvePos1: float2,
-                                           curvePos2: float2, startSec: float,
-                                           endSec: float)
-      ->float {
-    return lerp(fromValue, toValue,
-                interpolateCurve(curvePos1, curvePos2,
-                                 timeRemap(startSec, endSec, currentSec)));
-  }
 }
 
 struct GradientData {
@@ -114,7 +104,6 @@ func vertMain(uint vindex: SV_VertexID, uint iindexOffset: SV_InstanceID,
   let posST = instanceDataArray[iindex].posSTStatic;
   let pos4 = mul(instanceDataArray[iindex].positionModifierMatrix,
                  float4(p * posST.xy + posST.zw, 0.0, 1.0));
-  // let pos4 = mul(instanceDataArray[iindex].positionModifierMatrix, float4(p, 0.0, 1.0));
 
   VertexOutput vo;
 
@@ -293,11 +282,6 @@ float4 fragMain(FragmentInput input: Varyings) : SV_Target {
                                     pushConstants.rectMaskSoftnessInScreenUV.w,
                                   } };
 
-  if (rectMaskInUV.isClipped(input.screenUV)) {
-    // out of mask
-    discard;
-  }
-
   var col : float4;
   // determine base color
   switch (input.compositeMode) {
@@ -471,219 +455,6 @@ inline func blendAlphaPremultipliedColor(source: float4, dest: float4)->float4 {
                 source.w + dest.w * (1.0 - source.w));
 }
 
-func interpolateCurve(p1: float2, p2: float2, x: float)->float {
-  // p01 = mix(vec2(0.0), p1, t) = p1 * t
-  // p12 = mix(p1, p2, t) = p1 * (1.0 - t) + p2 * t
-  // p23 = mix(p2, vec2(1.0), t) = p2 * (1.0 - t) + vec2(t)
-  // p012 = mix(p01, p12, t) = p01 * (1.0 - t) + p12 * t = p1 * t * (1.0 - t) +
-  // (p1 * (1.0 -t ) + p2 * t) * t = p1 * t * (1.0 - t) + p1 * t * (1.0 - t) +
-  // p2 * t * t = p1 * 2.0 * t * (1.0 - t) + p2 * t * t = p1 * (2.0 * t - 2.0 *
-  // t * t) + p2 * t * t p123 = mix(p12, p23, t) = p12 * (1.0 - t) + p23 * t =
-  // (p1 * (1.0 - t) + p2 * t) * (1.0 - t) + (p2 * (1.0 - t) + vec2(t)) * t = p1
-  // * (1.0 - t) * (1.0 - t) + p2 * t * (1.0 - t) + p2 * (1.0 - t) * t  + vec2(t
-  // * t) = p1 * (1.0 - t) * (1.0 - t) + p2 * 2.0 * t * (1.0 - t) + vec2(t * t)
-  // = p1 * (1.0 - t) * (1.0 - t) + p2 * (2.0 * t - 2.0 * t * t) + vec2(t * t)
-  // p = mix(p012, p123, t) = p012 * (1.0 - t) + p123 * t =
-  // (p1 * (2.0 * t - 2.0 * t * t) + p2 * t * t) * (1.0 - t) + (p1 * (1.0 - t) *
-  // (1.0 - t) + p2 * (2.0 * t - 2.0 * t * t) + vec2(t * t)) * t = p1 * (2.0 * t
-  // - 2.0 * t * t) * (1.0 - t) + p2 * t * t * (1.0 - t) + p1 * t * (1.0 - t) *
-  // (1.0 - t) + p2 * t * (2.0 * t - 2.0 * t * t) + vec2(t * t * t) = p1 * 2.0 *
-  // t * (1.0 - t) * (1.0 - t) + p2 * t * t * (1.0 - t) + p1 * t * (1.0 - t) *
-  // (1.0 - t) + p2 * 2.0 * t * t * (1.0 - t) + vec2(t * t * t) = p1 * 3.0 * t *
-  // (1.0 - t) * (1.0 - t) + p2 * 3.0 * t * t * (1.0 - t) + vec2(t * t * t)
-  //
-  // (1.0 - t)^2 = 1.0^2 - 2.0 * t + t^2
-  //
-  // x = (p1.x * 3.0 * t * (1.0 - t) * (1.0 - t) + p2.x * 3.0 * t * t * (1.0 -
-  // t) + t * t * t), t = ? x = p1.x * (3.0 * t - 6.0 * t^2 + 3.0 * t^3) + p2.x
-  // * (3.0 * t^2 - 3.0 * t^3) + t^3 x = (p1.x * 3.0 - p2.x * 3.0 + 1.0) * t^3 +
-  // (-p1.x * 6.0 + p2.x * 3.0) * t^2 + p1.x * 3.0 * t 0 = (p1.x * 3.0 - p2.x
-  // * 3.0 + 1.0) * t^3 + (-p1.x * 6.0 + p2.x * 3.0) * t^2 + p1.x * 3.0 * t - x
-
-  // x = (p1.x * 3.0 - p2.x * 3.0 + 1.0) * t^3 + (p2.x * 3.0 - p1.x * 6.0) * t^2
-  // + p1.x * 3.0 * t t = ?
-  let a = p1.x * 3.0 - p2.x * 3.0 + 1.0;
-  let b = p2.x * 3.0 - p1.x * 6.0;
-  let c = p1.x * 3.0;
-  let d = -x;
-
-  float t;
-  if (a == 0) {
-    // solve quadratic: (p2.x * 3.0 - p1.x * 6.0) * t^2 + p1.x * 3.0 * t - x = 0
-    if (let val = solveQuadraticClamped(b, c, d)) {
-      t = val;
-    } else {
-      // no value
-      return 0.0;
-    }
-  } else {
-    t = solveCubicClamped(a, b, c, d);
-  }
-
-  // y = (p1.y * 3.0 - p2.y * 3.0 + 1.0) * t^3 + (p2.y * 3.0 - p1.y * 6.0) * t^2
-  // + p1.y * 3.0 * t
-  return (p1.y * 3.0 - p2.y * 3.0 + 1.0) * t * t * t +
-         (p2.y * 3.0 - p1.y * 6.0) * t * t + p1.y * 3.0 * t;
-}
-
-func solveQuadraticClamped(a: float, b: float, c: float)->Optional<float> {
-  let dq = b * b - 4.0 * a * c;
-  if (dq < 0.0) {
-    // no value
-    return none;
-  }
-
-  if (dq == 0.0) {
-    // exactly one
-    return -c * 0.5 * b;
-  }
-
-  // select correct value
-  let t1 = -c + sqrt(dq) * 0.5 * b;
-  let t2 = -c - sqrt(dq) * 0.5 * b;
-
-  if (0.0 <= t1 && t1 <= 1.0) {
-    return t1;
-  }
-
-  if (0.0 <= t2 && t2 <= 1.0) {
-    return t2;
-  }
-
-  // outside all
-  return saturate(t1);
-}
-
-// solve cubic:
-// https://peter-shepherd.com/personal_development/mathematics/polynomials/cubicAlgebra.htm
-func solveCubicClamped(a: float, b: float, c: float, d: float)->float {
-  let a1 = b / a;
-  let b1 = c / a;
-  let c1 = d / a;
-  let p = (3.0 * b1 - a1 * a1) / 3.0;
-  let q = (2.0 * a1 * a1 * a1 - 9.0 * a1 * b1 + 27.0 * c1) / 27.0;
-
-  if (p == 0.0) {
-    // simple form
-
-    if (q == 0.0f) {
-      return 0.0;
-    }
-
-    let t1 = cbrt(-q) - a1 / 3.0;
-    let t2 = cbrt(-q) * (-0.5 + sqrt(3.0) * 0.5) - a1 / 3.0;
-    let t3 = cbrt(-q) * (-0.5 - sqrt(3.0) * 0.5) - a1 / 3.0;
-
-    if (0.0 <= t1 && t1 <= 1.0) {
-      return t1;
-    }
-
-    if (0.0 <= t2 && t2 <= 1.0) {
-      return t2;
-    }
-
-    if (0.0 <= t3 && t3 <= 1.0) {
-      return t3;
-    }
-
-    // outside all
-    return saturate(t1);
-  }
-
-  if (q == 0.0) {
-    let t1 = -a1 / 3.0;
-    let t2 = sqrt(-p) - a1 / 3.0;
-    let t3 = -sqrt(-p) - a1 / 3.0;
-
-    if (0.0 <= t1 && t1 <= 1.0) {
-      return t1;
-    }
-
-    if (0.0 <= t2 && t2 <= 1.0) {
-      return t2;
-    }
-
-    if (0.0 <= t3 && t3 <= 1.0) {
-      return t3;
-    }
-
-    // outside all
-    return saturate(t1);
-  }
-
-  let dc = (q * q) / 4.0 + (p * p * p) / 27.0;
-  if (dc == 0.0) {
-    // two reals
-    let t1 = 2.0f * cbrt(-q * 0.5) - a1 / 3.0;
-    let t2 = cbrt(q * 0.5) - a1 / 3.0;
-
-    if (0.0 <= t1 && t1 <= 1.0) {
-      return t1;
-    }
-
-    if (0.0 <= t2 && t2 <= 1.0) {
-      return t2;
-    }
-
-    // outside all
-    return saturate(t1);
-  }
-
-  if (dc > 0.0f) {
-    // one real and two img
-    let u1 = cbrt(-q * 0.5 + sqrt(dc));
-    let v1 = cbrt(q * 0.5 + sqrt(dc));
-
-    let t1 = u1 - v1 - a1 / 3.0;
-    let t2 = -0.5 * (u1 - v1) + (u1 + v1) * sqrt(3.0) * 0.5 - a1 / 3.0;
-    let t3 = -0.5 * (u1 - v1) - (u1 + v1) * sqrt(3.0) * 0.5 - a1 / 3.0;
-
-    if (0.0 <= t1 && t1 <= 1.0) {
-      return t1;
-    }
-
-    if (0.0 <= t2 && t2 <= 1.0) {
-      return t2;
-    }
-
-    if (0.0 <= t3 && t3 <= 1.0) {
-      return t3;
-    }
-
-    // outside all
-    return saturate(t1);
-  }
-
-  // irreducible case
-  let r = sqrt(pow(-p / 3.0, 3.0));
-  let phi = acos(-q / (2.0 * r));
-
-  let t1 = 2.0 * cbrt(r) * cos(phi / 3.0) - a1 / 3.0;
-  let t2 = 2.0 * cbrt(r) * cos((phi + 2.0 * 3.1415926) / 3.0) - a1 / 3.0;
-  let t3 = 2.0 * cbrt(r) * cos((phi + 4.0 * 3.1415926) / 3.0) - a1 / 3.0;
-
-  if (0.0 <= t1 && t1 <= 1.0) {
-    return t1;
-  }
-
-  if (0.0 <= t2 && t2 <= 1.0) {
-    return t2;
-  }
-
-  if (0.0 <= t3 && t3 <= 1.0) {
-    return t3;
-  }
-
-  // outside all
-  return saturate(t1);
-}
-
-inline func cbrt(v: float)->float { return pow(v, 1.0 / 3.0); }
-
-inline func timeRemap(start: float, end: float, t: float)->float {
-  return saturate((t - start) / (end - start));
-}
-
 func computeSlicedRelativeUVForAxis(relativePixelCoord: float,
                                     renderSizePixels: float,
                                     texSizePixels: float, sliceBorderMin: float,
@@ -728,12 +499,10 @@ struct Rect {
 struct RectMask {
   Rect clip, softness;
 
-  inline func isClipped(p: float2)->bool { return !this.clip.isIn(p); }
-
   inline func softmaskRate(p: float2)->float {
-    let x0 = saturate(p.x / this.softness.left);
+    let x0 = saturate((p.x - this.clip.left) / this.softness.left);
     let x1 = saturate((this.clip.right - p.x) / this.softness.right);
-    let y0 = saturate(p.y / this.softness.top);
+    let y0 = saturate((p.y - this.clip.top) / this.softness.top);
     let y1 = saturate((this.clip.bottom - p.y) / this.softness.bottom);
 
     return min(min(x0, x1), min(y0, y1));

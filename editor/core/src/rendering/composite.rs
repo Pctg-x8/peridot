@@ -1514,9 +1514,10 @@ pub enum CompositeRenderingInstruction {
     },
     InsertCustomRenderCommands(CustomRenderToken, Size<PixelsUnit>, Matrix4<SafeF32>),
     SetClip {
+        hard_clip_scissor_rect: br::Rect2D,
         shader_parameters: [SafeF32; 8],
     },
-    ClearClip,
+    ClearClip(br::Rect2D),
     GrabBackdrop,
     GenerateBackdropBlur {
         stdev: SafeF32,
@@ -1561,7 +1562,9 @@ struct CompositeRenderingInstructionBuilder {
 impl CompositeRenderingInstructionBuilder {
     fn new(screen_size: br::Extent2D) -> Self {
         Self {
-            insts: vec![CompositeRenderingInstruction::ClearClip],
+            insts: vec![CompositeRenderingInstruction::ClearClip(
+                screen_size.into_rect(br::Offset2D::ZERO),
+            )],
             render_passes: Vec::new(),
             last_free_backdrop_buffer: 0,
             active_backdrop_blur_index_for_stdev: HashMap::new(),
@@ -1648,28 +1651,40 @@ impl CompositeRenderingInstructionBuilder {
             return;
         }
 
+        let new_hard_clip_scissor_rect = br::Rect2D {
+            offset: br::Offset2D {
+                x: rect[0].value() as _,
+                y: rect[1].value() as _,
+            },
+            extent: br::Extent2D {
+                width: (rect[2].value() - rect[0].value()) as _,
+                height: (rect[3].value() - rect[1].value()) as _,
+            },
+        };
+
         // needs to change clip state...
         match self.insts.last_mut() {
-            Some(x @ &mut CompositeRenderingInstruction::ClearClip) => {
+            Some(x @ &mut CompositeRenderingInstruction::ClearClip(_)) => {
                 // replace clearclip
                 *x = CompositeRenderingInstruction::SetClip {
+                    hard_clip_scissor_rect: new_hard_clip_scissor_rect,
                     shader_parameters: clip_parameters,
                 };
             }
             Some(&mut CompositeRenderingInstruction::SetClip {
-                ref shader_parameters,
-            }) if &clip_parameters == shader_parameters => {
-                // same clip, nop
-            }
-            Some(&mut CompositeRenderingInstruction::SetClip {
                 ref mut shader_parameters,
+                ref mut hard_clip_scissor_rect,
             }) => {
-                // overtake contiguous setclip
-                *shader_parameters = clip_parameters;
+                if &clip_parameters != shader_parameters {
+                    // overtake contiguous setclip
+                    *shader_parameters = clip_parameters;
+                    *hard_clip_scissor_rect = new_hard_clip_scissor_rect;
+                }
             }
             _ => {
                 // insert new setclip instruction
                 self.insts.push(CompositeRenderingInstruction::SetClip {
+                    hard_clip_scissor_rect: new_hard_clip_scissor_rect,
                     shader_parameters: clip_parameters,
                 });
             }
@@ -1686,15 +1701,16 @@ impl CompositeRenderingInstructionBuilder {
         }
 
         match self.insts.last_mut() {
-            Some(&mut CompositeRenderingInstruction::ClearClip) => {
+            Some(&mut CompositeRenderingInstruction::ClearClip(_)) => {
                 // fuse, do nothing
             }
             Some(x @ &mut CompositeRenderingInstruction::SetClip { .. }) => {
                 // clip set but no rendering occured, overtake
-                *x = CompositeRenderingInstruction::ClearClip;
+                *x = CompositeRenderingInstruction::ClearClip(self.screen_rect);
             }
             _ => {
-                self.insts.push(CompositeRenderingInstruction::ClearClip);
+                self.insts
+                    .push(CompositeRenderingInstruction::ClearClip(self.screen_rect));
             }
         }
 
@@ -3024,6 +3040,8 @@ impl CompositeRenderer {
             .make_viewport(0.0..1.0)];
         let scissors = [rt_size.into_rect(br::Offset2D::ZERO)];
         let vp_state = br::PipelineViewportStateCreateInfo::new_array(&viewports, &scissors);
+        let dyn_state =
+            br::PipelineDynamicStateCreateInfo::new(&[br::vk::VK_DYNAMIC_STATE_SCISSOR]);
         let [
             pipeline_grabbed,
             pipeline_final,
@@ -3041,7 +3059,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
                 br::GraphicsPipelineCreateInfo::new(
                     &pipeline_layout,
                     rp_final.subpass(0),
@@ -3052,7 +3071,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
                 br::GraphicsPipelineCreateInfo::new(
                     &pipeline_layout,
                     rp_continue_grabbed.subpass(0),
@@ -3063,7 +3083,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
                 br::GraphicsPipelineCreateInfo::new(
                     &pipeline_layout,
                     rp_continue_final.subpass(0),
@@ -3074,7 +3095,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
             ])
             .unwrap();
         gfx.dbg_set_name(&pipeline_grabbed, c"Composite Pipeline[grabbed]");
@@ -3913,7 +3935,7 @@ impl CompositeRenderer {
                     );
                 }
                 &CompositeRenderingInstruction::SetClip { .. } => {}
-                &CompositeRenderingInstruction::ClearClip => {}
+                &CompositeRenderingInstruction::ClearClip(_) => {}
                 CompositeRenderingInstruction::GrabBackdrop => {
                     rpt_pointer += 1;
                 }
@@ -4059,8 +4081,8 @@ impl CompositeRenderer {
         }
 
         for x in render_data.instructions.iter() {
-            match x {
-                &CompositeRenderingInstruction::DrawInstanceRange {
+            match *x {
+                CompositeRenderingInstruction::DrawInstanceRange {
                     ref index_range,
                     backdrop_buffer,
                 } => {
@@ -4094,7 +4116,7 @@ impl CompositeRenderer {
                     )
                     .draw(4, index_range.len() as _, 0, index_range.start as _)
                 }
-                &CompositeRenderingInstruction::InsertCustomRenderCommands(
+                CompositeRenderingInstruction::InsertCustomRenderCommands(
                     token,
                     size,
                     ref position_modifier_matrix,
@@ -4126,8 +4148,9 @@ impl CompositeRenderer {
                     // 別のパイプラインをつかっている可能性があるのでいったん紐づいているのを無効化する
                     pipeline_bound = false;
                 }
-                &CompositeRenderingInstruction::SetClip {
+                CompositeRenderingInstruction::SetClip {
                     ref shader_parameters,
+                    hard_clip_scissor_rect,
                 } => {
                     active_clip.left = shader_parameters[0].value() / rt_size.width as f32;
                     active_clip.top = shader_parameters[1].value() / rt_size.height as f32;
@@ -4161,6 +4184,7 @@ impl CompositeRenderer {
                             rec,
                         )
                     })
+                    .set_scissor(0, &[hard_clip_scissor_rect])
                     .push_constant(
                         br::VkHandleRef::from_raw_ref(&self.pipeline_layout),
                         br::vk::VK_SHADER_STAGE_ALL_GRAPHICS,
@@ -4168,7 +4192,7 @@ impl CompositeRenderer {
                         &active_clip,
                     );
                 }
-                &CompositeRenderingInstruction::ClearClip => {
+                CompositeRenderingInstruction::ClearClip(hard_clip_scissor_rect) => {
                     active_clip = ClipUVRect::CLEAR;
 
                     rec = ensure_in_render_pass(
@@ -4192,6 +4216,7 @@ impl CompositeRenderer {
                             rec,
                         )
                     })
+                    .set_scissor(0, &[hard_clip_scissor_rect])
                     .push_constant(
                         br::VkHandleRef::from_raw_ref(&self.pipeline_layout),
                         br::vk::VK_SHADER_STAGE_ALL_GRAPHICS,
@@ -4276,7 +4301,7 @@ impl CompositeRenderer {
                     in_render_pass = false;
                     pipeline_bound = false;
                 }
-                &CompositeRenderingInstruction::GenerateBackdropBlur {
+                CompositeRenderingInstruction::GenerateBackdropBlur {
                     stdev,
                     dest_backdrop_buffer,
                     // 本来は必要な範囲だけ処理できれば効率いいんだけど面倒なので全面処理しちゃう

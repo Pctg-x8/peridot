@@ -16,7 +16,7 @@ use crate::{
     platform::unix::wayland::{SurfaceScaling, SurfaceState, SurfaceStateTag},
     rendering::{
         NewContextMenuData, NewWindowVulkanSurface, RenderMessage,
-        composite::{CompositeRect, CompositeTree, CompositeTreeRef},
+        composite::{CompositeRect, CompositeTree, CompositeTreeRef, RGBAColor},
     },
     uicore::MountTarget,
     utils::platform::linux::TimerFD,
@@ -444,7 +444,7 @@ pub fn new_surface<'sys>(
 
     let ct_root = CompositeRect::build()
         .expand_full()
-        .composite_fill_color_imm([0.0, 0.0, 0.0, 0.375])
+        .composite_fill_color_imm(RGBAColor([0.0, 0.0, 0.0, 0.375]))
         .create(&mut cl.composite_tree);
     let ht_root = HitTestTreeData::build()
         .expand_full()
