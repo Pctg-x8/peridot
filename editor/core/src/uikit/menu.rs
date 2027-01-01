@@ -9,10 +9,9 @@ use crate::{
         MainThreadTextureIDIssuer, Normalized2DStaticMeshTexture, RenderMessage,
         RenderMessageSender, TextureID,
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, CompositeMode, CompositeRect,
+            AnimatableValue, AnimationCurve, AnimationTemplate, CompositeMode, CompositeRect,
             CompositeRectText, CompositeRectTextRun, CompositeTexture, CompositeTree,
-            CompositeTreeRef, FloatAnimationTemplate, Gradient, GradientRef, TextureMappingMode,
-            TextureType,
+            CompositeTreeRef, Gradient, GradientRef, RGBAColor, TextureMappingMode, TextureType,
         },
         text::{FontID, FontSet, TextLayout},
     },
@@ -266,14 +265,14 @@ impl InteractableElement {
     pub fn lit<E>(&self, composite_tree: &mut CompositeTree<E>, current_sec: f32) {
         composite_tree
             .begin_mod_chain(self.ct_light)
-            .opacity_animated_from_template(&LIT_OPACITY_ANIM, current_sec)
+            .opacity(LIT_OPACITY_ANIM.clone().into_value(current_sec))
             .apply();
     }
 
     pub fn unlit<E>(&self, composite_tree: &mut CompositeTree<E>, current_sec: f32) {
         composite_tree
             .begin_mod_chain(self.ct_light)
-            .opacity_animated_from_template(&UNLIT_OPACITY_ANIM, current_sec)
+            .opacity(LIT_OPACITY_ANIM.clone().flip().into_value(current_sec))
             .apply();
     }
 }
@@ -335,26 +334,25 @@ const MINIMUM_HEIGHT: SafeF32 = unsafe { SafeF32::new_unchecked(8.0) };
 const LR_TEXT_MINIMUM_MARGIN: SafeF32 = unsafe { SafeF32::new_unchecked(16.0) };
 
 const ANIMATION_DELAY_PER_ELEMENT: f32 = 0.025;
-const INTRO_X_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+const INTRO_X_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: 4.0,
     to_value: 0.0,
     curve: AnimationCurve::EASE_OUT,
     duration: 0.125,
 };
-const INTRO_OPACITY_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+const INTRO_OPACITY_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: 0.0,
     to_value: 1.0,
     curve: AnimationCurve::Linear,
     duration: 0.125,
 };
 
-const LIT_OPACITY_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+const LIT_OPACITY_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: 0.0,
     to_value: 1.0,
     curve: AnimationCurve::Linear,
     duration: 0.1,
 };
-const UNLIT_OPACITY_ANIM: FloatAnimationTemplate = LIT_OPACITY_ANIM.flip(AnimationCurve::Linear);
 
 pub fn create_heading_visual<E>(
     label: String,
@@ -366,10 +364,10 @@ pub fn create_heading_visual<E>(
         .expand_width()
         .size_imm(0.0, ITEM_HEIGHT)
         .offset_imm(0.0, placement_y)
-        .composite_fill_color_imm([0.0, 0.0, 0.0, 0.9])
+        .composite_fill_color_imm(RGBAColor([0.0, 0.0, 0.0, 0.9]))
         .text(
             CompositeRectText::build()
-                .run(CompositeRectTextRun::build(label).color_imm([1.0, 1.0, 1.0, 1.0]))
+                .run(CompositeRectTextRun::build(label).color_imm(RGBAColor::WHITE_OPAQUE))
                 .horizontal_middle()
                 .vertical_middle(),
         )
@@ -399,10 +397,10 @@ fn create_command_element<E>(
         .expand_width()
         .size_imm(0.0, ITEM_HEIGHT)
         .offset(
-            AnimatableFloat::from_template(&INTRO_X_ANIM, animation_start_sec),
-            AnimatableFloat::Value(placement_y),
+            INTRO_X_ANIM.clone().into_value(animation_start_sec),
+            AnimatableValue::Value(placement_y),
         )
-        .opacity_anim(&INTRO_OPACITY_ANIM, animation_start_sec)
+        .opacity(INTRO_OPACITY_ANIM.clone().into_value(animation_start_sec))
         .create(composite_tree);
     let ct_label = CompositeRect::build()
         .expand_full()
@@ -410,7 +408,7 @@ fn create_command_element<E>(
         .offset_imm(TEXT_INLINE_MARGIN, 0.0)
         .text(
             CompositeRectText::build()
-                .run(CompositeRectTextRun::build(label).color_imm([1.0, 1.0, 1.0, 1.0]))
+                .run(CompositeRectTextRun::build(label).color_imm(RGBAColor::WHITE_OPAQUE))
                 .vertical_middle(),
         )
         .create(composite_tree);
@@ -453,10 +451,10 @@ fn create_sub_menu_element<E>(
         .expand_width()
         .size_imm(0.0, ITEM_HEIGHT)
         .offset(
-            AnimatableFloat::from_template(&INTRO_X_ANIM, animation_start_sec),
-            AnimatableFloat::Value(placement_y),
+            INTRO_X_ANIM.clone().into_value(animation_start_sec),
+            AnimatableValue::Value(placement_y),
         )
-        .opacity_anim(&INTRO_OPACITY_ANIM, animation_start_sec)
+        .opacity(INTRO_OPACITY_ANIM.clone().into_value(animation_start_sec))
         .create(composite_tree);
     let ct_label = CompositeRect::build()
         .expand_full()
@@ -464,7 +462,7 @@ fn create_sub_menu_element<E>(
         .offset_imm(TEXT_INLINE_MARGIN, 0.0)
         .text(
             CompositeRectText::build()
-                .run(CompositeRectTextRun::build(label).color_imm([1.0, 1.0, 1.0, 1.0]))
+                .run(CompositeRectTextRun::build(label).color_imm(RGBAColor::WHITE_OPAQUE))
                 .vertical_middle(),
         )
         .create(composite_tree);
@@ -476,7 +474,7 @@ fn create_sub_menu_element<E>(
         )
         .size_imm(ARROW_ICON.width, ARROW_ICON.height)
         .composite(CompositeMode::ColorTint(
-            AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+            AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
             CompositeTexture {
                 id: common_res.tid_submenu_arrow,
                 r#type: TextureType::Mask,
@@ -515,7 +513,7 @@ fn create_separator_visual<E>(
         .expand_width()
         .size_imm(0.0, 1.0)
         .offset_imm(0.0, placement_y)
-        .composite_fill_color_imm([1.0, 1.0, 1.0, 0.5])
+        .composite_fill_color_imm(RGBAColor([1.0, 1.0, 1.0, 0.5]))
         .create(composite_tree);
 
     composite_tree.add_child(onto, ct_root);

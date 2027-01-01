@@ -56,7 +56,7 @@ use crate::{
     },
     rendering::{
         NewContextMenuData, RenderMessage,
-        composite::{CompositeRect, CompositeTree, CompositeTreeRef},
+        composite::{CompositeRect, CompositeTree, CompositeTreeRef, RGBAColor},
     },
     utils::platform::windows::{
         WindowByClassIter, point_from_win32, point_to_win32, register_class,
@@ -690,7 +690,7 @@ pub fn create_flyout_surface<'sys>(
     };
     let composite_root = CompositeRect::build()
         .expand_full()
-        .composite_fill_color_imm([0.0, 0.0, 0.0, 0.375])
+        .composite_fill_color_imm(RGBAColor([0.0, 0.0, 0.0, 0.375]))
         .create(&mut unsafe { coreloop.as_mut().get_unchecked_mut() }.composite_tree);
     let ht_root = unsafe { coreloop.as_mut().get_unchecked_mut() }
         .ht_manager

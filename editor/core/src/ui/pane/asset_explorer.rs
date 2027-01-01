@@ -19,10 +19,10 @@ use crate::{
         MainThreadTextureIDIssuer, Normalized2DStaticMeshTexture,
         Normalized2DStaticMeshTextureLazyInit, RenderMessageSender,
         composite::{
-            AnimatableColor, AnimationCurve, Border, CompositeMode, CompositeRect,
-            CompositeRectText, CompositeRectTextHorizontalAlignment, CompositeRectTextRun,
-            CompositeTexture, CompositeTree, CompositeTreeRef, CornerRadius, TextureMappingMode,
-            TextureType,
+            AnimatableValue, AnimationCurve, AnimationTemplate, Border, CompositeMode,
+            CompositeRect, CompositeRectText, CompositeRectTextHorizontalAlignment,
+            CompositeRectTextRun, CompositeTexture, CompositeTree, CompositeTreeRef, CornerRadius,
+            RGBAColor, TextureMappingMode, TextureType,
         },
         text::{FontID, TextLayout},
     },
@@ -399,7 +399,7 @@ impl View for PathNavigatorView {
                     .expand_width()
                     .size_imm(0.0, 1.0)
                     .offset_imm(0.0, -0.5)
-                    .composite_fill_color_imm([1.0, 1.0, 1.0, 0.25])
+                    .composite_fill_color_imm(RGBAColor([1.0, 1.0, 1.0, 0.25]))
                     .create(ctx.composite_tree);
                 let ht_root = HitTestTreeData::build()
                     .rect(layout_rect)
@@ -483,6 +483,14 @@ struct PathNavigatorViewEntity {
     breadcumb_labels: RefCell<Vec<PathNavigatorBreadcumbLabelSubView>>,
     breadcumb_arrows: RefCell<Vec<PathNavigatorBreadcumbArrowSubView>>,
 }
+impl PathNavigatorViewEntity {
+    const HOVER_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.25]),
+        curve: AnimationCurve::Linear,
+        duration: 0.1,
+    };
+}
 impl HitTestTreeActionHandler for PathNavigatorViewEntity {
     fn on_pointer_enter(
         &self,
@@ -495,13 +503,9 @@ impl HitTestTreeActionHandler for PathNavigatorViewEntity {
                 context
                     .composite_tree
                     .begin_mod_chain(e.ct_root)
-                    .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                        from_value: [1.0, 1.0, 1.0, 0.0],
-                        to_value: [1.0, 1.0, 1.0, 0.25],
-                        curve: AnimationCurve::Linear,
-                        event_on_complete: None,
-                        sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                    }))
+                    .composite_mode(CompositeMode::FillColor(
+                        Self::HOVER_LIT_ANIM.clone().into_value(context.current_sec),
+                    ))
                     .apply();
 
                 return EventContinueControl::STOP_PROPAGATION;
@@ -512,13 +516,9 @@ impl HitTestTreeActionHandler for PathNavigatorViewEntity {
                 context
                     .composite_tree
                     .begin_mod_chain(e.ct_root)
-                    .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                        from_value: [1.0, 1.0, 1.0, 0.0],
-                        to_value: [1.0, 1.0, 1.0, 0.25],
-                        curve: AnimationCurve::Linear,
-                        event_on_complete: None,
-                        sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                    }))
+                    .composite_mode(CompositeMode::FillColor(
+                        Self::HOVER_LIT_ANIM.clone().into_value(context.current_sec),
+                    ))
                     .apply();
 
                 return EventContinueControl::STOP_PROPAGATION;
@@ -539,13 +539,12 @@ impl HitTestTreeActionHandler for PathNavigatorViewEntity {
                 context
                     .composite_tree
                     .begin_mod_chain(e.ct_root)
-                    .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                        from_value: [1.0, 1.0, 1.0, 0.25],
-                        to_value: [1.0, 1.0, 1.0, 0.0],
-                        curve: AnimationCurve::Linear,
-                        event_on_complete: None,
-                        sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                    }))
+                    .composite_mode(CompositeMode::FillColor(
+                        Self::HOVER_LIT_ANIM
+                            .clone()
+                            .flip()
+                            .into_value(context.current_sec),
+                    ))
                     .apply();
 
                 return EventContinueControl::STOP_PROPAGATION;
@@ -556,13 +555,12 @@ impl HitTestTreeActionHandler for PathNavigatorViewEntity {
                 context
                     .composite_tree
                     .begin_mod_chain(e.ct_root)
-                    .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                        from_value: [1.0, 1.0, 1.0, 0.25],
-                        to_value: [1.0, 1.0, 1.0, 0.0],
-                        curve: AnimationCurve::Linear,
-                        event_on_complete: None,
-                        sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                    }))
+                    .composite_mode(CompositeMode::FillColor(
+                        Self::HOVER_LIT_ANIM
+                            .clone()
+                            .flip()
+                            .into_value(context.current_sec),
+                    ))
                     .apply();
 
                 return EventContinueControl::STOP_PROPAGATION;
@@ -667,14 +665,14 @@ impl PathNavigatorBreadcumbArrowSubView {
             .size_imm(Self::LIT_SIZE, Self::LIT_SIZE)
             .relative_offset_adjustment(0.0, 0.5)
             .offset_imm(left, -Self::LIT_SIZE * 0.5)
-            .composite_fill_color_imm([1.0, 1.0, 1.0, 0.0])
+            .composite_fill_color_imm(RGBAColor::WHITE_TRANSPARENT)
             .corner_radius(CornerRadius::all(Self::LIT_SIZE * 0.5))
             .create(composite_tree);
         let ct_icon = CompositeRect::build()
             .size_imm(6.0, 8.0)
             .centering()
             .composite(CompositeMode::ColorTint(
-                AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                 CompositeTexture {
                     id: icon,
                     r#type: TextureType::Mask,
@@ -737,12 +735,12 @@ impl PathNavigatorBreadcumbLabelSubView {
             .relative_offset_adjustment(0.0, 0.5)
             .text(
                 CompositeRectText::build()
-                    .run(CompositeRectTextRun::build(label).color_imm([1.0, 1.0, 1.0, 1.0]))
+                    .run(CompositeRectTextRun::build(label).color_imm(RGBAColor::WHITE_OPAQUE))
                     .horizontal_middle()
                     .vertical_middle(),
             )
             .corner_radius(CornerRadius::all(Self::ROUNDING))
-            .composite_fill_color_imm([1.0, 1.0, 1.0, 0.0])
+            .composite_fill_color_imm(RGBAColor::WHITE_TRANSPARENT)
             .create(composite_tree);
         let ht_root = HitTestTreeData::build()
             .interactive_defaults()
@@ -1042,6 +1040,13 @@ impl TiledElementSubView {
     const TEXT_WIDTH_MAX: f32 = 64.0;
     const ITEM_WIDTH: f32 = Self::TEXT_WIDTH_MAX + Self::MARGIN * 2.0;
 
+    const LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.25]),
+        curve: AnimationCurve::Linear,
+        duration: 0.1,
+    };
+
     fn offline_compute_height(label: &str, syslink: &SystemLink) -> f32 {
         32.0 + Self::MARGIN * 2.0
             + TextLayout::new_single(
@@ -1079,16 +1084,16 @@ impl TiledElementSubView {
                 Self::ITEM_WIDTH,
                 32.0 + Self::MARGIN * 2.0 + label_metric.height + Self::ICON_TEXT_MARGIN,
             )
-            .composite_fill_color_imm([0.0; 4])
+            .composite_fill_color_imm(RGBAColor::BLACK_TRANSPARENT)
             .border(Border {
                 thickness: 1.0,
-                color: AnimatableColor::Value([1.0, 1.0, 1.0, 0.0]),
+                color: AnimatableValue::Value(RGBAColor::WHITE_TRANSPARENT),
                 ..Default::default()
             })
             .corner_radius(CornerRadius::all(4.0))
             .create(composite_tree);
         let ct_icon = CompositeRect::build()
-            .composite_fill_color_imm([1.0, 1.0, 1.0, 0.5])
+            .composite_fill_color_imm(RGBAColor([1.0, 1.0, 1.0, 0.5]))
             .size_imm(32.0, 32.0)
             .relative_offset_adjustment(0.5, 0.0)
             .offset_imm(-16.0, Self::MARGIN)
@@ -1098,7 +1103,7 @@ impl TiledElementSubView {
                 CompositeRectText::build()
                     .run(
                         CompositeRectTextRun::build(model.name.clone())
-                            .color_imm([1.0, 1.0, 1.0, 1.0]),
+                            .color_imm(RGBAColor::WHITE_OPAQUE),
                     )
                     .horizontal_middle()
                     .allow_wrapping()
@@ -1148,26 +1153,14 @@ impl TiledElementSubView {
     fn lit<E>(&self, composite_tree: &mut CompositeTree<E>, current_sec: f32) {
         composite_tree
             .begin_mod_chain(self.ct_root)
-            .border_color(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.25],
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-                sec_duration: (current_sec..current_sec + 0.1).into(),
-            })
+            .border_color(Self::LIT_ANIM.clone().into_value(current_sec))
             .apply();
     }
 
     fn unlit<E>(&self, composite_tree: &mut CompositeTree<E>, current_sec: f32) {
         composite_tree
             .begin_mod_chain(self.ct_root)
-            .border_color(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.25],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-                sec_duration: (current_sec..current_sec + 0.1).into(),
-            })
+            .border_color(Self::LIT_ANIM.clone().flip().into_value(current_sec))
             .apply();
     }
 }

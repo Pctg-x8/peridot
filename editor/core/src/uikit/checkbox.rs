@@ -15,11 +15,11 @@ use crate::{
         MainThreadTextureIDIssuer, Normalized2DStaticMeshTexture,
         Normalized2DStaticMeshTextureLazyInit, RenderMessageSender,
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, Border, CompositeMode, CompositeRect,
-            CompositeRectScaleFactor, CompositeRectText, CompositeRectTextHorizontalAlignment,
-            CompositeRectTextRun, CompositeRectTextVerticalAlignment, CompositeTexture,
-            CompositeTree, CompositeTreeRef, CornerRadius, FloatAnimationTemplate,
-            TextureMappingMode, TextureType,
+            AnimatableValue, AnimationCurve, AnimationTemplate, Border, CompositeMode,
+            CompositeRect, CompositeRectScaleFactor, CompositeRectText,
+            CompositeRectTextHorizontalAlignment, CompositeRectTextRun,
+            CompositeRectTextVerticalAlignment, CompositeTexture, CompositeTree, CompositeTreeRef,
+            CornerRadius, RGBAColor, TextureMappingMode, TextureType,
         },
         text::{FontID, TextLayout},
     },
@@ -29,23 +29,19 @@ use crate::{
     },
 };
 
-const CHECKMARK_ACTIVATE_OPACITY_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+const CHECKMARK_ACTIVATE_OPACITY_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: 0.0,
     to_value: 1.0,
     curve: AnimationCurve::Linear,
     duration: 0.1,
 };
-const CHECKMARK_DEACTIVATE_OPACITY_ANIM: FloatAnimationTemplate =
-    CHECKMARK_ACTIVATE_OPACITY_ANIM.flip(AnimationCurve::Linear);
 
-const CHECKMARK_ACTIVATE_SCALE_ANIM: FloatAnimationTemplate = FloatAnimationTemplate {
+const CHECKMARK_ACTIVATE_SCALE_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: 1.5,
     to_value: 1.0,
     curve: AnimationCurve::EASE_IN,
     duration: 0.15,
 };
-const CHECKMARK_DEACTIVATE_SCALE_ANIM: FloatAnimationTemplate =
-    CHECKMARK_ACTIVATE_SCALE_ANIM.flip(AnimationCurve::EASE_IN);
 
 static SHARED_CHECK_ICON: Normalized2DStaticMeshTextureLazyInit =
     Normalized2DStaticMeshTextureLazyInit::new(Normalized2DStaticMeshTexture {
@@ -77,7 +73,7 @@ impl CheckmarkVisual {
             pivot: [0.5, 0.5],
             has_bitmap: true,
             composite_mode: CompositeMode::ColorTint(
-                AnimatableColor::Value([1.0; 4]),
+                AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                 CompositeTexture {
                     id: SHARED_CHECK_ICON.get(main_thread_texture_id_issuer, rt_sender),
                     r#type: TextureType::Mask,
@@ -85,7 +81,7 @@ impl CheckmarkVisual {
                     slice_borders: [0.0; 4],
                 },
             ),
-            opacity: AnimatableFloat::Value(0.0),
+            opacity: AnimatableValue::Value(0.0),
             ..ct_external_config()
         });
 
@@ -112,21 +108,21 @@ impl CheckmarkVisual {
 
         composite_tree
             .begin_mod_chain(self.ct_check)
-            .opacity_animated_from_template(
+            .opacity(
                 if checked {
-                    &CHECKMARK_ACTIVATE_OPACITY_ANIM
+                    CHECKMARK_ACTIVATE_OPACITY_ANIM.clone()
                 } else {
-                    &CHECKMARK_DEACTIVATE_OPACITY_ANIM
-                },
-                current_sec,
+                    CHECKMARK_ACTIVATE_OPACITY_ANIM.clone().flip()
+                }
+                .into_value(current_sec),
             )
-            .scale_animated_from_template(
+            .scale(
                 if checked {
-                    &CHECKMARK_ACTIVATE_SCALE_ANIM
+                    CHECKMARK_ACTIVATE_SCALE_ANIM.clone()
                 } else {
-                    &CHECKMARK_DEACTIVATE_SCALE_ANIM
-                },
-                current_sec,
+                    CHECKMARK_ACTIVATE_SCALE_ANIM.clone().flip()
+                }
+                .into_value(current_sec),
             )
             .apply();
     }
@@ -148,6 +144,13 @@ impl CheckmarkVisual {
             .apply();
     }
 }
+
+const TOGGLE_BUTTON_HOVER_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 0.25]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
 
 pub struct ToggleButtonView {
     entity: Option<Rc<ToggleButtonEventHandler>>,
@@ -187,20 +190,20 @@ impl View for ToggleButtonView {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     size: [
-                        AnimatableFloat::Value(layout_rect.width),
-                        AnimatableFloat::Value(layout_rect.height),
+                        AnimatableValue::Value(layout_rect.width),
+                        AnimatableValue::Value(layout_rect.height),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 0.0,
-                    ])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_TRANSPARENT,
+                    )),
                     border: Some(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([1.0; 4]),
+                        color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                         ..Default::default()
                     }),
                     corner_radius: CornerRadius::all(8.0),
@@ -208,7 +211,7 @@ impl View for ToggleButtonView {
                         runs: vec![CompositeRectTextRun {
                             content: self.label.clone(),
                             font_id: FontID::UIDefault,
-                            color: AnimatableColor::Value([1.0; 4]),
+                            color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                             ..Default::default()
                         }],
                         vertical_alignment: CompositeRectTextVerticalAlignment::Middle,
@@ -233,13 +236,13 @@ impl View for ToggleButtonView {
                     || CompositeRect {
                         scale_factor: CompositeRectScaleFactor::UI,
                         offset: [
-                            AnimatableFloat::Value(SHARED_CHECK_ICON.width() * 0.5),
-                            AnimatableFloat::Value(-SHARED_CHECK_ICON.height() * 0.5),
+                            AnimatableValue::Value(SHARED_CHECK_ICON.width() * 0.5),
+                            AnimatableValue::Value(-SHARED_CHECK_ICON.height() * 0.5),
                         ],
                         relative_offset_adjustment: [0.0, 0.5],
                         size: [
-                            AnimatableFloat::Value(SHARED_CHECK_ICON.width()),
-                            AnimatableFloat::Value(SHARED_CHECK_ICON.height()),
+                            AnimatableValue::Value(SHARED_CHECK_ICON.width()),
+                            AnimatableValue::Value(SHARED_CHECK_ICON.height()),
                         ],
                         ..Default::default()
                     },
@@ -306,13 +309,11 @@ impl HitTestTreeActionHandler for ToggleButtonEventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.25],
-                sec_duration: range_from_len(context.current_sec, 0.1),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                TOGGLE_BUTTON_HOVER_LIT_ANIM
+                    .clone()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -327,13 +328,12 @@ impl HitTestTreeActionHandler for ToggleButtonEventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_root)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.25],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                sec_duration: range_from_len(context.current_sec, 0.1),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                TOGGLE_BUTTON_HOVER_LIT_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -354,6 +354,13 @@ impl HitTestTreeActionHandler for ToggleButtonEventHandler {
         EventContinueControl::STOP_PROPAGATION
     }
 }
+
+const CHECKBOX_HOVER_BORDER_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.5]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 1.0]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
 
 pub struct CheckboxView {
     entity: Option<Rc<CheckboxEventHandler>>,
@@ -389,20 +396,20 @@ impl View for CheckboxView {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     size: [
-                        AnimatableFloat::Value(layout_rect.width),
-                        AnimatableFloat::Value(layout_rect.height),
+                        AnimatableValue::Value(layout_rect.width),
+                        AnimatableValue::Value(layout_rect.height),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 0.0,
-                    ])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_TRANSPARENT,
+                    )),
                     border: Some(Border {
                         thickness: 0.5,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 0.5]),
+                        color: AnimatableValue::Value(RGBAColor([1.0, 1.0, 1.0, 0.5])),
                         ..Default::default()
                     }),
                     corner_radius: CornerRadius::all(2.0),
@@ -424,13 +431,13 @@ impl View for CheckboxView {
                     || CompositeRect {
                         scale_factor: CompositeRectScaleFactor::UI,
                         offset: [
-                            AnimatableFloat::Value(-SHARED_CHECK_ICON.width() * 0.5),
-                            AnimatableFloat::Value(-SHARED_CHECK_ICON.height() * 0.5),
+                            AnimatableValue::Value(-SHARED_CHECK_ICON.width() * 0.5),
+                            AnimatableValue::Value(-SHARED_CHECK_ICON.height() * 0.5),
                         ],
                         relative_offset_adjustment: [0.5, 0.5],
                         size: [
-                            AnimatableFloat::Value(SHARED_CHECK_ICON.width()),
-                            AnimatableFloat::Value(SHARED_CHECK_ICON.height()),
+                            AnimatableValue::Value(SHARED_CHECK_ICON.width()),
+                            AnimatableValue::Value(SHARED_CHECK_ICON.height()),
                         ],
                         ..Default::default()
                     },
@@ -485,18 +492,13 @@ impl HitTestTreeActionHandler for CheckboxEventHandler {
     ) -> EventContinueControl {
         context
             .composite_tree
-            .get_mut(self.ct_root)
-            .border
-            .as_mut()
-            .expect("no border?")
-            .color = AnimatableColor::Animated {
-            from_value: [1.0, 1.0, 1.0, 0.5],
-            to_value: [1.0, 1.0, 1.0, 1.0],
-            sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            curve: AnimationCurve::Linear,
-            event_on_complete: None,
-        };
-        context.composite_tree.mark_dirty(self.ct_root);
+            .begin_mod_chain(self.ct_root)
+            .border_color(
+                CHECKBOX_HOVER_BORDER_LIT_ANIM
+                    .clone()
+                    .into_value(context.current_sec),
+            )
+            .apply();
 
         EventContinueControl::STOP_PROPAGATION
     }
@@ -509,18 +511,14 @@ impl HitTestTreeActionHandler for CheckboxEventHandler {
     ) -> EventContinueControl {
         context
             .composite_tree
-            .get_mut(self.ct_root)
-            .border
-            .as_mut()
-            .expect("no border?")
-            .color = AnimatableColor::Animated {
-            from_value: [1.0, 1.0, 1.0, 1.0],
-            to_value: [1.0, 1.0, 1.0, 0.5],
-            sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            curve: AnimationCurve::Linear,
-            event_on_complete: None,
-        };
-        context.composite_tree.mark_dirty(self.ct_root);
+            .begin_mod_chain(self.ct_root)
+            .border_color(
+                CHECKBOX_HOVER_BORDER_LIT_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(context.current_sec),
+            )
+            .apply();
 
         EventContinueControl::STOP_PROPAGATION
     }

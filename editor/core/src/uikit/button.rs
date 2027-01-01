@@ -14,10 +14,10 @@ use crate::{
     },
     rendering::{
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, Border, CompositeMode, CompositeRect,
+            AnimatableValue, AnimationCurve, Border, CompositeMode, CompositeRect,
             CompositeRectScaleFactor, CompositeRectText, CompositeRectTextHorizontalAlignment,
             CompositeRectTextRun, CompositeRectTextVerticalAlignment, CompositeTree,
-            CompositeTreeRef, CornerRadius,
+            CompositeTreeRef, CornerRadius, RGBAColor,
         },
         text::{FontID, TextLayout},
     },
@@ -112,28 +112,28 @@ impl View for SimpleButtonView {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     size: [
-                        AnimatableFloat::Value(layout_rect.width),
-                        AnimatableFloat::Value(layout_rect.height),
+                        AnimatableValue::Value(layout_rect.width),
+                        AnimatableValue::Value(layout_rect.height),
                     ],
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 0.0,
-                    ])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_TRANSPARENT,
+                    )),
                     corner_radius: CornerRadius::all(Self::ROUNDING),
                     border: Some(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                        color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                         ..Default::default()
                     }),
                     text: Some(CompositeRectText {
                         runs: vec![CompositeRectTextRun {
                             font_id: FontID::UIDefault,
                             content: self.label.clone(),
-                            color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                            color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                             spacing_inline_start: 0.0,
                         }],
                         horizontal_alignment: CompositeRectTextHorizontalAlignment::Middle,
@@ -144,18 +144,20 @@ impl View for SimpleButtonView {
                 });
                 let ct_focus = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
-                    offset: [AnimatableFloat::Value(3.0), AnimatableFloat::Value(3.0)],
-                    size: [AnimatableFloat::Value(-6.0), AnimatableFloat::Value(-6.0)],
+                    offset: [AnimatableValue::Value(3.0), AnimatableValue::Value(3.0)],
+                    size: [AnimatableValue::Value(-6.0), AnimatableValue::Value(-6.0)],
                     relative_size_adjustment: [1.0, 1.0],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([0.0; 4])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::BLACK_TRANSPARENT,
+                    )),
                     corner_radius: CornerRadius::all(6.0),
                     border: Some(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 0.5]),
+                        color: AnimatableValue::Value(RGBAColor([1.0, 1.0, 1.0, 0.5])),
                         break_pattern: [2.0, 2.0],
                     }),
-                    opacity: AnimatableFloat::Value(0.0),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ht_root = ctx.ht_manager.create(HitTestTreeData {
@@ -240,12 +242,12 @@ struct SimpleButtonActionHandler {
 }
 impl KeyInputEventHandler for SimpleButtonActionHandler {
     fn focus_taken(&self, context: &mut InputEventContext) {
-        context.composite_tree.get_mut(self.ct_focus).opacity = AnimatableFloat::Value(1.0);
+        context.composite_tree.get_mut(self.ct_focus).opacity = AnimatableValue::Value(1.0);
         context.composite_tree.mark_dirty(self.ct_focus);
     }
 
     fn focus_released(&self, context: &mut InputEventContext) {
-        context.composite_tree.get_mut(self.ct_focus).opacity = AnimatableFloat::Value(0.0);
+        context.composite_tree.get_mut(self.ct_focus).opacity = AnimatableValue::Value(0.0);
         context.composite_tree.mark_dirty(self.ct_focus);
     }
 
@@ -359,9 +361,9 @@ impl SimpleButtonActionHandler {
         if before != after {
             // transit occured
             composite_tree.get_mut(self.ct_root).composite_mode =
-                CompositeMode::FillColor(AnimatableColor::Animated {
-                    from_value: [1.0, 1.0, 1.0, before],
-                    to_value: [1.0, 1.0, 1.0, after],
+                CompositeMode::FillColor(AnimatableValue::Animated {
+                    from_value: RGBAColor([1.0, 1.0, 1.0, before]),
+                    to_value: RGBAColor([1.0, 1.0, 1.0, after]),
                     curve: AnimationCurve::Linear,
                     sec_duration: range_from_len(current_sec, 0.05),
                     event_on_complete: None,

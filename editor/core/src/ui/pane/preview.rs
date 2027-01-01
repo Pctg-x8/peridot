@@ -20,10 +20,10 @@ use crate::{
     },
     rendering::{
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, Border, CompositeMode, CompositeRect,
-            CompositeRectScaleFactor, CompositeRectText, CompositeRectTextHorizontalAlignment,
-            CompositeRectTextRun, CompositeRectTextVerticalAlignment, CompositeTreeRef,
-            CornerRadius,
+            AnimatableValue, AnimationCurve, AnimationTemplate, Border, CompositeMode,
+            CompositeRect, CompositeRectScaleFactor, CompositeRectText,
+            CompositeRectTextHorizontalAlignment, CompositeRectTextRun,
+            CompositeRectTextVerticalAlignment, CompositeTreeRef, CornerRadius, RGBAColor,
         },
         preview::{
             CommittedMeshData, CommittedRenderData, HandlePointing, HandleShape, IndexType,
@@ -1258,8 +1258,8 @@ struct PreviewToolSelectorButtonView {
 impl PreviewToolSelectorButtonView {
     const SIZE: f32 = 24.0;
     const ROUNDING: f32 = 8.0;
-    const SELECTING_COLOR: [f32; 4] = [0.25, 0.5, 1.0, 0.5];
-    const DESELECTING_COLOR: [f32; 4] = [0.25, 0.25, 0.25, 0.5];
+    const SELECTING_COLOR: RGBAColor = RGBAColor([0.25, 0.5, 1.0, 0.5]);
+    const DESELECTING_COLOR: RGBAColor = RGBAColor([0.25, 0.25, 0.25, 0.5]);
 
     fn new(
         round_top: bool,
@@ -1283,6 +1283,12 @@ impl PreviewToolSelectorButtonView {
         self.selecting = selecting;
     }
 }
+const PREVIEW_TOOL_SELECTION_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: PreviewToolSelectorButtonView::DESELECTING_COLOR,
+    to_value: PreviewToolSelectorButtonView::SELECTING_COLOR,
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
 impl View for PreviewToolSelectorButtonView {
     fn render(
         &mut self,
@@ -1297,22 +1303,13 @@ impl View for PreviewToolSelectorButtonView {
                     ctx.composite_tree
                         .begin_mod_chain(e.ct_root)
                         .composite_mode(CompositeMode::FillColorBackdropBlur(
-                            AnimatableColor::Animated {
-                                from_value: if self.selecting {
-                                    Self::DESELECTING_COLOR
-                                } else {
-                                    Self::SELECTING_COLOR
-                                },
-                                to_value: if self.selecting {
-                                    Self::SELECTING_COLOR
-                                } else {
-                                    Self::DESELECTING_COLOR
-                                },
-                                curve: AnimationCurve::Linear,
-                                event_on_complete: None,
-                                sec_duration: (ctx.current_sec..ctx.current_sec + 0.1).into(),
-                            },
-                            AnimatableFloat::Value(3.0),
+                            if self.selecting {
+                                PREVIEW_TOOL_SELECTION_LIT_ANIM.clone()
+                            } else {
+                                PREVIEW_TOOL_SELECTION_LIT_ANIM.clone().flip()
+                            }
+                            .into_value(ctx.current_sec),
+                            AnimatableValue::Value(3.0),
                         ))
                         .apply();
                 }
@@ -1346,32 +1343,32 @@ impl View for PreviewToolSelectorButtonView {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     size: [
-                        AnimatableFloat::Value(Self::SIZE),
-                        AnimatableFloat::Value(Self::SIZE),
+                        AnimatableValue::Value(Self::SIZE),
+                        AnimatableValue::Value(Self::SIZE),
                     ],
                     offset: [
-                        AnimatableFloat::Value(self.pos.x),
-                        AnimatableFloat::Value(self.pos.y),
+                        AnimatableValue::Value(self.pos.x),
+                        AnimatableValue::Value(self.pos.y),
                     ],
                     has_bitmap: true,
                     composite_mode: CompositeMode::FillColorBackdropBlur(
-                        AnimatableColor::Value(if self.selecting {
+                        AnimatableValue::Value(if self.selecting {
                             Self::SELECTING_COLOR
                         } else {
                             Self::DESELECTING_COLOR
                         }),
-                        AnimatableFloat::Value(3.0),
+                        AnimatableValue::Value(3.0),
                     ),
                     corner_radius: rounding.clone(),
                     border: Some(Border {
                         thickness: 1.0,
-                        color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                        color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                         ..Default::default()
                     }),
                     text: Some(CompositeRectText {
                         runs: vec![CompositeRectTextRun {
                             content: self.label.clone(),
-                            color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                            color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                             ..Default::default()
                         }],
                         horizontal_alignment: CompositeRectTextHorizontalAlignment::Middle,
@@ -1383,9 +1380,9 @@ impl View for PreviewToolSelectorButtonView {
                 let ct_hover_lit = ctx.composite_tree.create(CompositeRect {
                     relative_size_adjustment: [1.0, 1.0],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
-                        1.0, 1.0, 1.0, 0.0,
-                    ])),
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
+                        RGBAColor::WHITE_TRANSPARENT,
+                    )),
                     corner_radius: rounding,
                     ..Default::default()
                 });
@@ -1434,6 +1431,13 @@ impl View for PreviewToolSelectorButtonView {
     }
 }
 
+const PREVIEW_TOOL_HOVER_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 0.1]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
+
 struct PreviewToolSelectorButtonViewEntity {
     ct_root: CompositeTreeRef,
     ct_hover_lit: CompositeTreeRef,
@@ -1451,13 +1455,11 @@ impl HitTestTreeActionHandler for PreviewToolSelectorButtonViewEntity {
         context
             .composite_tree
             .begin_mod_chain(self.ct_hover_lit)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.1],
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                PREVIEW_TOOL_HOVER_LIT_ANIM
+                    .clone()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -1472,13 +1474,12 @@ impl HitTestTreeActionHandler for PreviewToolSelectorButtonViewEntity {
         context
             .composite_tree
             .begin_mod_chain(self.ct_hover_lit)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.1],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                PREVIEW_TOOL_HOVER_LIT_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION

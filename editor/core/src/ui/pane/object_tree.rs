@@ -17,8 +17,8 @@ use crate::{
         },
     },
     rendering::composite::{
-        AnimatableColor, AnimationCurve, CompositeMode, CompositeRect, CompositeRectText,
-        CompositeRectTextRun, CompositeTreeRef,
+        AnimationCurve, AnimationTemplate, CompositeMode, CompositeRect, CompositeRectText,
+        CompositeRectTextRun, CompositeTreeRef, RGBAColor,
     },
     ui::dock::PaneContentResizeContext,
     uicore::{
@@ -291,6 +291,19 @@ impl ViewFeedbackHandler<model::ViewFeedbackObjectNameChanged> for ObjectTreePan
     }
 }
 
+const OBJECT_ROW_HOVER_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+    to_value: RGBAColor([1.0, 1.0, 1.0, 0.125]),
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
+const OBJECT_ROW_SELECTION_LIT_ANIM: AnimationTemplate<RGBAColor> = AnimationTemplate {
+    from_value: RGBAColor([0.0, 0.25, 1.0, 0.0]),
+    to_value: RGBAColor([0.0, 0.25, 1.0, 1.0]),
+    curve: AnimationCurve::EASE_OUT,
+    duration: 0.1,
+};
+
 struct ObjectRowView {
     id: TypedViewIdentifier<Self>,
     assigned_object: ObjectID,
@@ -341,7 +354,7 @@ impl crate::uicore::View for ObjectRowView {
                         .begin_mod_chain(e.ct_label_hover)
                         .text_run(
                             CompositeRectTextRun::build(self.label.clone())
-                                .color_imm([1.0, 1.0, 1.0, 1.0]),
+                                .color_imm(RGBAColor::WHITE_OPAQUE),
                         )
                         .apply();
                 }
@@ -351,24 +364,21 @@ impl crate::uicore::View for ObjectRowView {
                     if selected {
                         ctx.composite_tree
                             .begin_mod_chain(e.ct_root)
-                            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                                from_value: [0.0, 0.25, 1.0, 0.0],
-                                to_value: [0.0, 0.25, 1.0, 1.0],
-                                curve: AnimationCurve::EASE_OUT,
-                                event_on_complete: None,
-                                sec_duration: (ctx.current_sec..ctx.current_sec + 0.1).into(),
-                            }))
+                            .composite_mode(CompositeMode::FillColor(
+                                OBJECT_ROW_SELECTION_LIT_ANIM
+                                    .clone()
+                                    .into_value(ctx.current_sec),
+                            ))
                             .apply();
                     } else {
                         ctx.composite_tree
                             .begin_mod_chain(e.ct_root)
-                            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                                from_value: [0.0, 0.25, 1.0, 1.0],
-                                to_value: [0.0, 0.25, 1.0, 0.0],
-                                curve: AnimationCurve::EASE_OUT,
-                                event_on_complete: None,
-                                sec_duration: (ctx.current_sec..ctx.current_sec + 0.1).into(),
-                            }))
+                            .composite_mode(CompositeMode::FillColor(
+                                OBJECT_ROW_SELECTION_LIT_ANIM
+                                    .clone()
+                                    .flip()
+                                    .into_value(ctx.current_sec),
+                            ))
                             .apply();
                     }
                 }
@@ -389,15 +399,21 @@ impl crate::uicore::View for ObjectRowView {
                 // first render
                 let ct_root = CompositeRect::build()
                     .rect_imm(layout_rect.clone())
-                    .composite_fill_color_imm([0.0, 0.25, 1.0, if selected { 1.0 } else { 0.0 }])
+                    .composite_fill_color_imm(RGBAColor([
+                        0.0,
+                        0.25,
+                        1.0,
+                        if selected { 1.0 } else { 0.0 },
+                    ]))
                     .create(ctx.composite_tree);
                 let ct_label_hover = CompositeRect::build()
                     .expand_full()
-                    .composite_fill_color_imm([0.0; 4])
+                    .composite_fill_color_imm(RGBAColor::BLACK_TRANSPARENT)
                     .text(
                         CompositeRectText::build()
                             .run(
-                                CompositeRectTextRun::build(self.label.clone()).color_imm([1.0; 4]),
+                                CompositeRectTextRun::build(self.label.clone())
+                                    .color_imm(RGBAColor::WHITE_OPAQUE),
                             )
                             .vertical_middle()
                             .shift_left(self.indent_level as f32 * 16.0),
@@ -470,13 +486,11 @@ impl HitTestTreeActionHandler for ObjectRowEventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_label_hover)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.125],
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                OBJECT_ROW_HOVER_LIT_ANIM
+                    .clone()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION
@@ -491,13 +505,12 @@ impl HitTestTreeActionHandler for ObjectRowEventHandler {
         context
             .composite_tree
             .begin_mod_chain(self.ct_label_hover)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.125],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                sec_duration: (context.current_sec..context.current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            }))
+            .composite_mode(CompositeMode::FillColor(
+                OBJECT_ROW_HOVER_LIT_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(context.current_sec),
+            ))
             .apply();
 
         EventContinueControl::STOP_PROPAGATION

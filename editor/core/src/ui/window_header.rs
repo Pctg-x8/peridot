@@ -16,10 +16,10 @@ use crate::{
         MainThreadTextureIDIssuer, Normalized2DStaticMeshTexture,
         Normalized2DStaticMeshTextureLazyInit, RenderMessageSender, TextureID,
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, CompositeMode, CompositeRect,
+            AnimatableValue, AnimationCurve, AnimationTemplate, CompositeMode, CompositeRect,
             CompositeRectScaleFactor, CompositeRectText, CompositeRectTextHorizontalAlignment,
             CompositeRectTextRun, CompositeRectTextVerticalAlignment, CompositeTexture,
-            CompositeTree, CompositeTreeRef, TextureMappingMode, TextureType,
+            CompositeTree, CompositeTreeRef, RGBAColor, TextureMappingMode, TextureType,
         },
         text::FontID,
     },
@@ -139,8 +139,8 @@ impl crate::uicore::View for View {
                     scale_factor: CompositeRectScaleFactor::UI,
                     relative_size_adjustment: [1.0, 0.0],
                     size: [
-                        AnimatableFloat::Value(0.0),
-                        AnimatableFloat::Value(Self::THICKNESS),
+                        AnimatableValue::Value(0.0),
+                        AnimatableValue::Value(Self::THICKNESS),
                     ],
                     text: match self.caption {
                         Caption::Main => Some(CompositeRectText {
@@ -148,13 +148,13 @@ impl crate::uicore::View for View {
                                 CompositeRectTextRun {
                                     font_id: FontID::UIDefault,
                                     content: "Peridot Marble Editor".into(),
-                                    color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                                    color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                                     ..Default::default()
                                 },
                                 CompositeRectTextRun {
                                     font_id: FontID::UITitleProjectName,
                                     content: project_name,
-                                    color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                                    color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                                     spacing_inline_start: 4.0,
                                     ..Default::default()
                                 },
@@ -167,7 +167,7 @@ impl crate::uicore::View for View {
                             runs: vec![CompositeRectTextRun {
                                 font_id: FontID::UIDefault,
                                 content: "EditorWindow".into(),
-                                color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                                color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                                 ..Default::default()
                             }],
                             horizontal_alignment: CompositeRectTextHorizontalAlignment::Middle,
@@ -219,6 +219,13 @@ struct ViewEntity {
     ht_root: HitTestTreeRef,
 }
 
+const SYSTEM_COMMAND_BUTTON_HOVER_LIT_OPACITY_ANIM: AnimationTemplate<f32> = AnimationTemplate {
+    from_value: 0.0,
+    to_value: 1.0,
+    curve: AnimationCurve::Linear,
+    duration: 0.1,
+};
+
 struct SystemCommandButtonView {
     right_offset: f32,
     entity: Option<Rc<SystemCommandButtonViewEntity>>,
@@ -253,7 +260,7 @@ impl crate::uicore::View for SystemCommandButtonView {
                     ctx.composite_tree
                         .begin_mod_chain(e.ct_icon)
                         .composite_mode(CompositeMode::ColorTint(
-                            AnimatableColor::Value([0.9, 0.9, 0.9, 1.0]),
+                            AnimatableValue::Value(RGBAColor([0.9, 0.9, 0.9, 1.0])),
                             CompositeTexture {
                                 id: self.cmd.texture_id(
                                     ctx.main_thread_texture_id_issuer,
@@ -281,8 +288,8 @@ impl crate::uicore::View for SystemCommandButtonView {
                 let ct_hover = CompositeRect::build()
                     .expand_full()
                     .composite_fill_color_imm(match self.cmd {
-                        SystemCommand::Close => [1.0, 0.0, 0.0, 1.0],
-                        _ => [1.0, 1.0, 1.0, 0.5],
+                        SystemCommand::Close => RGBAColor([1.0, 0.0, 0.0, 1.0]),
+                        _ => RGBAColor([1.0, 1.0, 1.0, 0.5]),
                     })
                     .opacity_imm(0.0)
                     .create(ctx.composite_tree);
@@ -290,7 +297,7 @@ impl crate::uicore::View for SystemCommandButtonView {
                     .size_imm(ICON_SIZE, ICON_SIZE)
                     .centering()
                     .composite(CompositeMode::ColorTint(
-                        AnimatableColor::Value([0.9, 0.9, 0.9, 1.0]),
+                        AnimatableValue::Value(RGBAColor([0.9, 0.9, 0.9, 1.0])),
                         CompositeTexture {
                             id: self.cmd.texture_id(
                                 ctx.main_thread_texture_id_issuer,
@@ -432,25 +439,16 @@ impl HitTestTreeActionHandler for SystemCommandButtonViewEntity {
 impl SystemCommandButtonViewEntity {
     fn update<E>(&self, ct: &mut CompositeTree<E>, current_sec: f32) {
         if self.is_dirty.replace(false) {
-            ct.get_mut(self.ct_hover).opacity = if self.hovering.get() {
-                AnimatableFloat::Animated {
-                    from_value: 0.0,
-                    to_value: 1.0,
-                    sec_duration: (current_sec..current_sec + 0.1).into(),
-                    curve: AnimationCurve::Linear,
-                    event_on_complete: None,
-                }
-            } else {
-                AnimatableFloat::Animated {
-                    from_value: 1.0,
-                    to_value: 0.0,
-                    sec_duration: (current_sec..current_sec + 0.1).into(),
-                    curve: AnimationCurve::Linear,
-                    event_on_complete: None,
-                }
-            };
-
-            ct.mark_dirty(self.ct_hover);
+            ct.begin_mod_chain(self.ct_hover)
+                .opacity(
+                    if self.hovering.get() {
+                        SYSTEM_COMMAND_BUTTON_HOVER_LIT_OPACITY_ANIM.clone()
+                    } else {
+                        SYSTEM_COMMAND_BUTTON_HOVER_LIT_OPACITY_ANIM.clone().flip()
+                    }
+                    .into_value(current_sec),
+                )
+                .apply();
         }
     }
 }

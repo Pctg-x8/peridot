@@ -13,9 +13,9 @@ use crate::{
         },
     },
     rendering::composite::{
-        AnimatableColor, AnimatableFloat, AnimationCurve, ClipConfig, CompositeMode, CompositeRect,
-        CompositeRectScaleFactor, CompositeTree, CompositeTreeRef, CornerRadius,
-        FloatAnimationTemplate,
+        AnimatableValue, AnimationCurve, AnimationTemplate, ClipConfig, CompositeMode,
+        CompositeRect, CompositeRectScaleFactor, CompositeTree, CompositeTreeRef, CornerRadius,
+        RGBAColor,
     },
     uicore::{
         MeasureContext, RenderContext, TeardownContext, TypedViewIdentifier, View, ViewConstructor,
@@ -29,39 +29,33 @@ const SCROLL_THUMB_SPACING: f32 = 1.0;
 const SCROLL_FADEOUT_DELAY_SECS: f32 = 0.625;
 const SCROLL_FADEOUT_DURATION_SECS: f32 = 0.375;
 const SCROLL_AMOUNT_MULTIPLIER: f32 = 24.0;
-const ACTIVE_THUMB_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.75];
-const INACTIVE_THUMB_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 0.5];
+const ACTIVE_THUMB_COLOR: RGBAColor = RGBAColor([0.0, 0.0, 0.0, 0.75]);
+const INACTIVE_THUMB_COLOR: RGBAColor = RGBAColor([1.0, 1.0, 1.0, 0.5]);
 
-const SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM: &FloatAnimationTemplate = &FloatAnimationTemplate {
+const SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: 1.0,
     to_value: 0.0,
     curve: AnimationCurve::Linear,
     duration: SCROLL_FADEOUT_DURATION_SECS,
 };
-const SCROLL_BAR_ACTIVATE_OPACITY_ANIM: &FloatAnimationTemplate = &FloatAnimationTemplate {
+const SCROLL_BAR_ACTIVATE_OPACITY_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: 0.0,
     to_value: 1.0,
     curve: AnimationCurve::Linear,
     duration: 0.1,
 };
-const SCROLL_BAR_DEACTIVATE_OPACITY_ANIM: &FloatAnimationTemplate =
-    &SCROLL_BAR_ACTIVATE_OPACITY_ANIM.flip(AnimationCurve::Linear);
-const SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM: &FloatAnimationTemplate = &FloatAnimationTemplate {
+const SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: DEFAULT_SCROLL_BAR_THICKNESS,
     to_value: ACTIVE_SCROLL_BAR_THICKNESS - SCROLL_THUMB_SPACING * 2.0,
     curve: AnimationCurve::Linear,
     duration: 0.1,
 };
-const SCROLL_THUMB_DEACTIVATE_THICKNESS_ANIM: &FloatAnimationTemplate =
-    &SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM.flip(AnimationCurve::Linear);
-const SCROLL_THUMB_ACTIVATE_OFFSET_ANIM: &FloatAnimationTemplate = &FloatAnimationTemplate {
+const SCROLL_THUMB_ACTIVATE_OFFSET_ANIM: AnimationTemplate<f32> = AnimationTemplate {
     from_value: -SCROLL_THUMB_SPACING - DEFAULT_SCROLL_BAR_THICKNESS,
     to_value: -SCROLL_THUMB_SPACING - (ACTIVE_SCROLL_BAR_THICKNESS - SCROLL_THUMB_SPACING * 2.0),
     curve: AnimationCurve::Linear,
     duration: 0.1,
 };
-const SCROLL_THUMB_DEACTIVATE_OFFSET_ANIM: &FloatAnimationTemplate =
-    &SCROLL_THUMB_ACTIVATE_OFFSET_ANIM.flip(AnimationCurve::Linear);
 
 pub struct ScrollContainerInit {
     pub content_view: ViewIdentifier,
@@ -161,12 +155,12 @@ impl View for ScrollContainer {
                 let ct_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(layout_rect.left),
-                        AnimatableFloat::Value(layout_rect.top),
+                        AnimatableValue::Value(layout_rect.left),
+                        AnimatableValue::Value(layout_rect.top),
                     ],
                     size: [
-                        AnimatableFloat::Value(viewport_size.width),
-                        AnimatableFloat::Value(viewport_size.height),
+                        AnimatableValue::Value(viewport_size.width),
+                        AnimatableValue::Value(viewport_size.height),
                     ],
                     has_bitmap: false,
                     // composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
@@ -191,8 +185,8 @@ impl View for ScrollContainer {
                 let ct_content_root = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     size: [
-                        AnimatableFloat::Value(content_size.width),
-                        AnimatableFloat::Value(content_size.height),
+                        AnimatableValue::Value(content_size.width),
+                        AnimatableValue::Value(content_size.height),
                     ],
                     ..Default::default()
                 });
@@ -205,41 +199,41 @@ impl View for ScrollContainer {
                 let ct_scroll_bar_vert = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(-ACTIVE_SCROLL_BAR_THICKNESS),
-                        AnimatableFloat::Value(0.0),
+                        AnimatableValue::Value(-ACTIVE_SCROLL_BAR_THICKNESS),
+                        AnimatableValue::Value(0.0),
                     ],
                     relative_offset_adjustment: [1.0, 0.0],
                     size: [
-                        AnimatableFloat::Value(ACTIVE_SCROLL_BAR_THICKNESS),
-                        AnimatableFloat::Value(0.0),
+                        AnimatableValue::Value(ACTIVE_SCROLL_BAR_THICKNESS),
+                        AnimatableValue::Value(0.0),
                     ],
                     relative_size_adjustment: [0.0, 1.0],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(RGBAColor([
                         0.75, 0.75, 0.75, 0.5,
-                    ])),
-                    opacity: AnimatableFloat::Value(0.0),
+                    ]))),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ct_scroll_thumb_vert = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(
+                        AnimatableValue::Value(
                             -SCROLL_THUMB_SPACING - DEFAULT_SCROLL_BAR_THICKNESS,
                         ),
-                        AnimatableFloat::Value(SCROLL_THUMB_SPACING),
+                        AnimatableValue::Value(SCROLL_THUMB_SPACING),
                     ],
                     relative_offset_adjustment: [1.0, 0.0],
                     size: [
-                        AnimatableFloat::Value(DEFAULT_SCROLL_BAR_THICKNESS),
-                        AnimatableFloat::Value(viewport_size.height - SCROLL_THUMB_SPACING * 2.0),
+                        AnimatableValue::Value(DEFAULT_SCROLL_BAR_THICKNESS),
+                        AnimatableValue::Value(viewport_size.height - SCROLL_THUMB_SPACING * 2.0),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value(
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
                         INACTIVE_THUMB_COLOR,
                     )),
                     corner_radius: CornerRadius::all(DEFAULT_SCROLL_BAR_THICKNESS * 0.5),
-                    opacity: AnimatableFloat::Value(0.0),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ht_scroll_bar_vert = ctx.ht_manager.create(HitTestTreeData {
@@ -262,41 +256,41 @@ impl View for ScrollContainer {
                 let ct_scroll_bar_horz = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(0.0),
-                        AnimatableFloat::Value(-ACTIVE_SCROLL_BAR_THICKNESS),
+                        AnimatableValue::Value(0.0),
+                        AnimatableValue::Value(-ACTIVE_SCROLL_BAR_THICKNESS),
                     ],
                     relative_offset_adjustment: [0.0, 1.0],
                     size: [
-                        AnimatableFloat::Value(0.0),
-                        AnimatableFloat::Value(ACTIVE_SCROLL_BAR_THICKNESS),
+                        AnimatableValue::Value(0.0),
+                        AnimatableValue::Value(ACTIVE_SCROLL_BAR_THICKNESS),
                     ],
                     relative_size_adjustment: [1.0, 0.0],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value([
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(RGBAColor([
                         0.75, 0.75, 0.75, 0.5,
-                    ])),
-                    opacity: AnimatableFloat::Value(0.0),
+                    ]))),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ct_scroll_thumb_horz = ctx.composite_tree.create(CompositeRect {
                     scale_factor: CompositeRectScaleFactor::UI,
                     offset: [
-                        AnimatableFloat::Value(SCROLL_THUMB_SPACING),
-                        AnimatableFloat::Value(
+                        AnimatableValue::Value(SCROLL_THUMB_SPACING),
+                        AnimatableValue::Value(
                             -SCROLL_THUMB_SPACING - DEFAULT_SCROLL_BAR_THICKNESS,
                         ),
                     ],
                     relative_offset_adjustment: [0.0, 1.0],
                     size: [
-                        AnimatableFloat::Value(viewport_size.width - SCROLL_THUMB_SPACING * 2.0),
-                        AnimatableFloat::Value(DEFAULT_SCROLL_BAR_THICKNESS),
+                        AnimatableValue::Value(viewport_size.width - SCROLL_THUMB_SPACING * 2.0),
+                        AnimatableValue::Value(DEFAULT_SCROLL_BAR_THICKNESS),
                     ],
                     has_bitmap: true,
-                    composite_mode: CompositeMode::FillColor(AnimatableColor::Value(
+                    composite_mode: CompositeMode::FillColor(AnimatableValue::Value(
                         INACTIVE_THUMB_COLOR,
                     )),
                     corner_radius: CornerRadius::all(DEFAULT_SCROLL_BAR_THICKNESS * 0.5),
-                    opacity: AnimatableFloat::Value(0.0),
+                    opacity: AnimatableValue::Value(0.0),
                     ..Default::default()
                 });
                 let ht_scroll_bar_horz = ctx.ht_manager.create(HitTestTreeData {
@@ -443,7 +437,7 @@ impl HitTestTreeActionHandler for ScrollContainerEventHandler {
                 .composite_tree
                 .get_mut(self.ct_scroll_thumb_vert)
                 .composite_mode =
-                CompositeMode::FillColor(AnimatableColor::Value([0.0, 0.0, 0.0, 1.0]));
+                CompositeMode::FillColor(AnimatableValue::Value(RGBAColor::BLACK_OPAQUE));
             context.composite_tree.mark_dirty(self.ct_scroll_thumb_vert);
 
             return EventContinueControl::STOP_PROPAGATION;
@@ -460,7 +454,7 @@ impl HitTestTreeActionHandler for ScrollContainerEventHandler {
                 .composite_tree
                 .get_mut(self.ct_scroll_thumb_horz)
                 .composite_mode =
-                CompositeMode::FillColor(AnimatableColor::Value([0.0, 0.0, 0.0, 1.0]));
+                CompositeMode::FillColor(AnimatableValue::Value(RGBAColor::BLACK_OPAQUE));
             context.composite_tree.mark_dirty(self.ct_scroll_thumb_horz);
 
             return EventContinueControl::STOP_PROPAGATION;
@@ -756,10 +750,11 @@ impl HitTestTreeActionHandler for ScrollContainerEventHandler {
             context
                 .composite_tree
                 .begin_mod_chain(self.ct_scroll_thumb_horz)
-                .opacity_animated_from_template(
-                    SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM,
+                .opacity(
                     // ちょっと遅らせる
-                    context.current_sec + SCROLL_FADEOUT_DELAY_SECS,
+                    SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM
+                        .clone()
+                        .into_value(context.current_sec + SCROLL_FADEOUT_DELAY_SECS),
                 )
                 .apply();
 
@@ -790,10 +785,11 @@ impl HitTestTreeActionHandler for ScrollContainerEventHandler {
             context
                 .composite_tree
                 .begin_mod_chain(self.ct_scroll_thumb_vert)
-                .opacity_animated_from_template(
-                    SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM,
+                .opacity(
                     // ちょっと遅らせる
-                    context.current_sec + SCROLL_FADEOUT_DELAY_SECS,
+                    SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM
+                        .clone()
+                        .into_value(context.current_sec + SCROLL_FADEOUT_DELAY_SECS),
                 )
                 .apply();
 
@@ -918,13 +914,23 @@ impl ScrollContainerEventHandler {
 
         composite_tree
             .begin_mod_chain(self.ct_scroll_bar_vert)
-            .opacity_animated_from_template(SCROLL_BAR_ACTIVATE_OPACITY_ANIM, current_sec)
+            .opacity(
+                SCROLL_BAR_ACTIVATE_OPACITY_ANIM
+                    .clone()
+                    .into_value(current_sec),
+            )
             .apply();
         composite_tree
             .begin_mod_chain(self.ct_scroll_thumb_vert)
-            .width_animated_from_template(SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM, current_sec)
-            .x_animated_from_template(SCROLL_THUMB_ACTIVATE_OFFSET_ANIM, current_sec)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Value(
+            .width(
+                SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM
+                    .clone()
+                    .into_value(current_sec),
+            )
+            .x(SCROLL_THUMB_ACTIVATE_OFFSET_ANIM
+                .clone()
+                .into_value(current_sec))
+            .composite_mode(CompositeMode::FillColor(AnimatableValue::Value(
                 ACTIVE_THUMB_COLOR,
             )))
             .opacity_imm(1.0)
@@ -942,18 +948,32 @@ impl ScrollContainerEventHandler {
 
         composite_tree
             .begin_mod_chain(self.ct_scroll_bar_vert)
-            .opacity_animated_from_template(SCROLL_BAR_DEACTIVATE_OPACITY_ANIM, current_sec)
+            .opacity(
+                SCROLL_BAR_ACTIVATE_OPACITY_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(current_sec),
+            )
             .apply();
         composite_tree
             .begin_mod_chain(self.ct_scroll_thumb_vert)
-            .width_animated_from_template(SCROLL_THUMB_DEACTIVATE_THICKNESS_ANIM, current_sec)
-            .x_animated_from_template(SCROLL_THUMB_DEACTIVATE_OFFSET_ANIM, current_sec)
-            .opacity_animated_from_template(
-                SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM,
-                // ちょっと遅らせる
-                current_sec + SCROLL_FADEOUT_DELAY_SECS,
+            .width(
+                SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(current_sec),
             )
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Value(
+            .x(SCROLL_THUMB_ACTIVATE_OFFSET_ANIM
+                .clone()
+                .flip()
+                .into_value(current_sec))
+            .opacity(
+                // ちょっと遅らせる
+                SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM
+                    .clone()
+                    .into_value(current_sec + SCROLL_FADEOUT_DELAY_SECS),
+            )
+            .composite_mode(CompositeMode::FillColor(AnimatableValue::Value(
                 INACTIVE_THUMB_COLOR,
             )))
             .corner_radius(CornerRadius::all(DEFAULT_SCROLL_BAR_THICKNESS * 0.5))
@@ -968,13 +988,23 @@ impl ScrollContainerEventHandler {
 
         composite_tree
             .begin_mod_chain(self.ct_scroll_bar_horz)
-            .opacity_animated_from_template(SCROLL_BAR_ACTIVATE_OPACITY_ANIM, current_sec)
+            .opacity(
+                SCROLL_BAR_ACTIVATE_OPACITY_ANIM
+                    .clone()
+                    .into_value(current_sec),
+            )
             .apply();
         composite_tree
             .begin_mod_chain(self.ct_scroll_thumb_horz)
-            .height_animated_from_template(SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM, current_sec)
-            .y_animated_from_template(SCROLL_THUMB_ACTIVATE_OFFSET_ANIM, current_sec)
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Value(
+            .height(
+                SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM
+                    .clone()
+                    .into_value(current_sec),
+            )
+            .y(SCROLL_THUMB_ACTIVATE_OFFSET_ANIM
+                .clone()
+                .into_value(current_sec))
+            .composite_mode(CompositeMode::FillColor(AnimatableValue::Value(
                 ACTIVE_THUMB_COLOR,
             )))
             .opacity_imm(1.0)
@@ -992,18 +1022,32 @@ impl ScrollContainerEventHandler {
 
         composite_tree
             .begin_mod_chain(self.ct_scroll_bar_horz)
-            .opacity_animated_from_template(SCROLL_BAR_DEACTIVATE_OPACITY_ANIM, current_sec)
+            .opacity(
+                SCROLL_BAR_ACTIVATE_OPACITY_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(current_sec),
+            )
             .apply();
         composite_tree
             .begin_mod_chain(self.ct_scroll_thumb_horz)
-            .height_animated_from_template(SCROLL_THUMB_DEACTIVATE_THICKNESS_ANIM, current_sec)
-            .y_animated_from_template(SCROLL_THUMB_DEACTIVATE_OFFSET_ANIM, current_sec)
-            .opacity_animated_from_template(
-                SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM,
-                // ちょっと遅らせる
-                current_sec + SCROLL_FADEOUT_DELAY_SECS,
+            .height(
+                SCROLL_THUMB_ACTIVATE_THICKNESS_ANIM
+                    .clone()
+                    .flip()
+                    .into_value(current_sec),
             )
-            .composite_mode(CompositeMode::FillColor(AnimatableColor::Value(
+            .y(SCROLL_THUMB_ACTIVATE_OFFSET_ANIM
+                .clone()
+                .flip()
+                .into_value(current_sec))
+            .opacity(
+                // ちょっと遅らせる
+                SCROLL_THUMB_DEACTIVATE_OPACITY_ANIM
+                    .clone()
+                    .into_value(current_sec + SCROLL_FADEOUT_DELAY_SECS),
+            )
+            .composite_mode(CompositeMode::FillColor(AnimatableValue::Value(
                 INACTIVE_THUMB_COLOR,
             )))
             .corner_radius(CornerRadius::all(DEFAULT_SCROLL_BAR_THICKNESS * 0.5))

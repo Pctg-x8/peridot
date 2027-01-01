@@ -15,10 +15,10 @@ use crate::{
     model::ApplicationMutation,
     rendering::{
         composite::{
-            AnimatableColor, AnimatableFloat, AnimationCurve, CompositeMode, CompositeRect,
+            AnimatableValue, AnimationCurve, AnimationTemplate, CompositeMode, CompositeRect,
             CompositeRectScaleFactor, CompositeRectText, CompositeRectTextHorizontalAlignment,
             CompositeRectTextRun, CompositeRectTextVerticalAlignment, CompositeTree,
-            CompositeTreeRef,
+            CompositeTreeRef, RGBAColor,
         },
         text::{FontID, TextLayout},
     },
@@ -268,6 +268,19 @@ impl ItemSubView {
     const ITEM_HEIGHT: f32 = 20.0;
     const PADDING_INLINE: f32 = 8.0;
 
+    const LIT_COLOR_ANIM_TEMPLATE: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.25]),
+        duration: 0.1,
+        curve: AnimationCurve::Linear,
+    };
+    const UNLIT_COLOR_ANIM_TEMPLATE: AnimationTemplate<RGBAColor> = AnimationTemplate {
+        from_value: RGBAColor([1.0, 1.0, 1.0, 0.25]),
+        to_value: RGBAColor([1.0, 1.0, 1.0, 0.0]),
+        duration: Self::LIT_COLOR_ANIM_TEMPLATE.duration,
+        curve: Self::LIT_COLOR_ANIM_TEMPLATE.curve,
+    };
+
     fn new<E>(
         label: String,
         left: f32,
@@ -281,17 +294,17 @@ impl ItemSubView {
 
         let ct_root = composite_tree.create(CompositeRect {
             scale_factor: CompositeRectScaleFactor::UI,
-            offset: [AnimatableFloat::Value(left), AnimatableFloat::Value(0.0)],
+            offset: [AnimatableValue::Value(left), AnimatableValue::Value(0.0)],
             size: [
-                AnimatableFloat::Value(text_width + Self::PADDING_INLINE * 2.0),
-                AnimatableFloat::Value(ItemSubView::ITEM_HEIGHT),
+                AnimatableValue::Value(text_width + Self::PADDING_INLINE * 2.0),
+                AnimatableValue::Value(ItemSubView::ITEM_HEIGHT),
             ],
             has_bitmap: true,
             text: Some(CompositeRectText {
                 runs: vec![CompositeRectTextRun {
                     font_id: FontID::UIDefault,
                     content: label,
-                    color: AnimatableColor::Value([1.0, 1.0, 1.0, 1.0]),
+                    color: AnimatableValue::Value(RGBAColor::WHITE_OPAQUE),
                     ..Default::default()
                 }],
                 vertical_alignment: CompositeRectTextVerticalAlignment::Middle,
@@ -331,15 +344,14 @@ impl ItemSubView {
             return;
         }
 
-        composite_tree.get_mut(self.ct_root).composite_mode =
-            CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.0],
-                to_value: [1.0, 1.0, 1.0, 0.25],
-                sec_duration: (current_sec..current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            });
-        composite_tree.mark_dirty(self.ct_root);
+        composite_tree
+            .begin_mod_chain(self.ct_root)
+            .composite_mode(CompositeMode::FillColor(
+                Self::LIT_COLOR_ANIM_TEMPLATE
+                    .clone()
+                    .into_value(current_sec),
+            ))
+            .apply();
     }
 
     fn unlit<E>(&self, composite_tree: &mut CompositeTree<E>, current_sec: f32) {
@@ -348,15 +360,14 @@ impl ItemSubView {
             return;
         }
 
-        composite_tree.get_mut(self.ct_root).composite_mode =
-            CompositeMode::FillColor(AnimatableColor::Animated {
-                from_value: [1.0, 1.0, 1.0, 0.25],
-                to_value: [1.0, 1.0, 1.0, 0.0],
-                sec_duration: (current_sec..current_sec + 0.1).into(),
-                curve: AnimationCurve::Linear,
-                event_on_complete: None,
-            });
-        composite_tree.mark_dirty(self.ct_root);
+        composite_tree
+            .begin_mod_chain(self.ct_root)
+            .composite_mode(CompositeMode::FillColor(
+                Self::UNLIT_COLOR_ANIM_TEMPLATE
+                    .clone()
+                    .into_value(current_sec),
+            ))
+            .apply();
     }
 }
 
