@@ -1,3 +1,4 @@
+use bedrock as br;
 use peridot_math::Matrix4F32;
 
 #[repr(C)]
@@ -72,3 +73,9 @@ impl ClipUVRect {
 pub struct CompositeStreamingData {
     pub current_sec: f32,
 }
+
+pub const PUSH_CONSTANT_RANGES: &'static [br::PushConstantRange] =
+    &[br::PushConstantRange::for_type::<CompositePushConstants>(
+        br::vk::VK_SHADER_STAGE_ALL_GRAPHICS,
+        0,
+    )];

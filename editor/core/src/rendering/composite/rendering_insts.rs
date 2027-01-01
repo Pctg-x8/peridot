@@ -8,7 +8,8 @@ use shared::{PixelsUnit, SafeF32, Size};
 use crate::{
     graphics::Graphics,
     rendering::composite::{
-        ClipConfig, CompositeRenderer, CustomRenderContext, CustomRenderHandler, CustomRenderToken,
+        ClipConfig, CustomRenderContext, CustomRenderHandler, CustomRenderToken,
+        render_thread::CompositeRenderer,
         shader_data::{ClipUVRect, CompositePushConstants},
     },
 };
@@ -353,36 +354,16 @@ pub fn populate_render_commands<'x>(
 
         *in_render_pass = true;
 
-        let (rp, fb);
-        let rp_cont =
-            render_data.render_passes[rpt_pointer].contains(RenderPassRequirements::CONTINUTED);
-        let rp_after_grab =
-            render_data.render_passes[rpt_pointer].contains(RenderPassRequirements::AFTER_GRAB);
-        match (rp_cont, rp_after_grab) {
-            (false, true) => {
-                rp = br::VkHandleRef::from_raw_ref(&this.rp_grabbed);
-                fb = this.fbs_grabbed[backbuffer_index];
-            }
-            (false, false) => {
-                rp = br::VkHandleRef::from_raw_ref(&this.rp_final);
-                fb = this.fbs_final[backbuffer_index];
-            }
-            (true, true) => {
-                rp = br::VkHandleRef::from_raw_ref(&this.rp_continue_grabbed);
-                fb = this.fbs_continue_grabbed[backbuffer_index];
-            }
-            (true, false) => {
-                rp = br::VkHandleRef::from_raw_ref(&this.rp_continue_final);
-                fb = this.fbs_continue_final[backbuffer_index];
-            }
-        };
-
+        let (rp, fb) = this.select_render_pass_and_frame_buffer(
+            &render_data.render_passes[rpt_pointer],
+            backbuffer_index,
+        );
         rec.inject(|r| {
             gfx.cmd_begin_render_pass(
                 r,
                 &br::RenderPassBeginInfo::new(
                     rp,
-                    br::VkHandleRef::from_raw_ref(&fb),
+                    fb,
                     render_region,
                     &[br::ClearValue::color_f32([0.0; 4])],
                 ),

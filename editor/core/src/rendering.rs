@@ -23,10 +23,10 @@ use crate::{
     rendering::{
         atlas::{AtlasRect, ColorTextureAtlas, TextureAtlas},
         composite::{
-            BoundCompositeRenderer, CompositeRenderingData, CompositeSharedBuffers,
-            CompositeStreamingData, CompositeTreeRef, CompositeTreeRender, CompositeTreeSyncBuffer,
-            CustomRenderContext, CustomRenderHandlerFn, CustomRenderToken,
+            CompositeRenderingData, CompositeStreamingData, CompositeTreeRef,
+            CompositeTreeSyncBuffer, CustomRenderContext, CustomRenderHandlerFn, CustomRenderToken,
             EmptyCustomRenderHandler,
+            render_thread::{BoundCompositeRenderer, CompositeSharedBuffers, CompositeTreeRender},
         },
         text::{FontSet, RootFontSet},
         vg::VectorRasterizationState,

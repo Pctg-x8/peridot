@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use shared::{is_beyond_of_range, range_from_len, rate_of_range};
+use shared::{is_beyond_of_range, range_from_len};
 
-use crate::rendering::composite::CompositeTreeParameterStoreRender;
+use crate::rendering::composite::render_thread::CompositeTreeParameterStoreRender;
 
 pub trait Lerp {
     fn lerp(x: f32, a: &Self, b: &Self) -> Self;
@@ -161,31 +161,6 @@ impl<T, Event> AnimatableValue<T, Event> {
         }
     }
 
-    pub fn evaluate(
-        &self,
-        current_sec: f32,
-        parameter_store: &CompositeTreeParameterStoreRender<Event>,
-    ) -> T
-    where
-        T: Lerp + Clone,
-    {
-        match *self {
-            Self::Value(ref x) => x.clone(),
-            Self::Expression(ref x) => x(parameter_store),
-            Self::Animated {
-                ref from_value,
-                ref to_value,
-                ref sec_duration,
-                ref curve,
-                ..
-            } => T::lerp(
-                curve.interpolate(rate_of_range(sec_duration, current_sec)),
-                from_value,
-                to_value,
-            ),
-        }
-    }
-
     pub(super) fn process_on_complete(&mut self, current_sec: f32, cb: impl FnOnce(Event)) {
         if let &mut Self::Animated {
             ref sec_duration,
@@ -226,7 +201,7 @@ impl AnimationCurve {
     };
 
     #[inline]
-    fn interpolate(&self, t: f32) -> f32 {
+    pub(super) fn interpolate(&self, t: f32) -> f32 {
         match self {
             &AnimationCurve::Linear => t.clamp(0.0, 1.0),
             &AnimationCurve::CubicBezier { p1, p2 } => interpolate_cubic_bezier(t, p1, p2),
