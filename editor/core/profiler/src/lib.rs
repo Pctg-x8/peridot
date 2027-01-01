@@ -256,6 +256,7 @@ impl Drop for Profiler {
         .expect("write");
     }
 }
+#[cfg(feature = "active")]
 impl Profiler {
     fn new(target: std::fs::File) -> Self {
         let mut target = std::io::BufWriter::new(target);
