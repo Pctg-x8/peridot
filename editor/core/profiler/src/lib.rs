@@ -138,6 +138,7 @@ pub fn fini_profiler() {
     }
 }
 
+#[cfg(feature = "active")]
 #[cfg(any(unix, windows))]
 use self::platform::{TIMESTAMP_FREQUENCY, timestamp};
 
@@ -546,6 +547,7 @@ macro_rules! end {
 
 #[repr(transparent)]
 pub struct SectionScope(pub u64);
+#[cfg(feature = "active")]
 impl Drop for SectionScope {
     #[inline(always)]
     fn drop(&mut self) {
