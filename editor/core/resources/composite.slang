@@ -99,73 +99,96 @@ func vertMain(uint vindex: SV_VertexID, uint iindexOffset: SV_InstanceID,
               uint iindexBase: SV_StartInstanceLocation)
     ->VertexOutput {
   let iindex = iindexBase + iindexOffset;
+  let instanceData = instanceDataArray[iindex];
+
   let p = float2(select((vindex & 0x01) == 0, 0.0, 1.0),
                  select((vindex & 0x02) == 0, 0.0, 1.0));
-  let posST = instanceDataArray[iindex].posSTStatic;
-  let pos4 = mul(instanceDataArray[iindex].positionModifierMatrix,
+  let posST = instanceData.posSTStatic;
+  let pos4 = mul(instanceData.positionModifierMatrix,
                  float4(p * posST.xy + posST.zw, 0.0, 1.0));
+
+  let uv = instanceData.globalUV(p);
+  let screenUV = pos4.xy / pushConstants.screenSize;
+  let relativePixelCoord = p * posST.xy;
 
   VertexOutput vo;
 
   vo.pos = float4(pos4.xy * 2.0 / pushConstants.screenSize - 1.0, 0.0, 1.0);
-  vo.fragmentInput.packedValues3.xy = p * posST.xy;
-  vo.fragmentInput.packedValues3.zw = posST.xy;
-  vo.fragmentInput.screenUV = pos4.xy / pushConstants.screenSize;
-  vo.fragmentInput.packedValues2.xy = instanceDataArray[iindex].uvSTStatic.zw;
-  vo.fragmentInput.packedValues2.zw = instanceDataArray[iindex].miscValues.xy;
-  vo.fragmentInput.packedValues.xy = instanceDataArray[iindex].globalUV(p);
-  vo.fragmentInput.packedValues.zw = instanceDataArray[iindex].miscValues.zw;
-  vo.fragmentInput.sliceBordersLTRB = instanceDataArray[iindex].sliceBorders;
-  vo.fragmentInput.colorTint = instanceDataArray[iindex].colorTint;
-  vo.fragmentInput.texSlicedSizePixels.xy =
-      instanceDataArray[iindex].texSlicedSizedPixels;
-  vo.fragmentInput.texSlicedSizePixels.zw = 0.0;
-  vo.fragmentInput.cornerRadiusX = instanceDataArray[iindex].cornerRadiusX;
-  vo.fragmentInput.cornerRadiusY = instanceDataArray[iindex].cornerRadiusY;
-  vo.fragmentInput.borderColor =
-      premultiplyAlpha(instanceDataArray[iindex].borderColor);
-  vo.fragmentInput.packedValues4.x = instanceDataArray[iindex].borderThickness;
-  vo.fragmentInput.packedValues4.y = instanceDataArray[iindex].softedge;
-  vo.fragmentInput.packedValues4.z = instanceDataArray[iindex].miscValues2.z;
-  vo.fragmentInput.packedValues4.w = instanceDataArray[iindex].miscValues2.w;
-  vo.fragmentInput.packedValues5.xy = instanceDataArray[iindex].miscValues3.xy;
-  vo.fragmentInput.packedValues5.z = instanceDataArray[iindex].miscValues3.z;
+  vo.fragmentInput.packedValues = float4(uv, screenUV);
+  vo.fragmentInput.packedValues2 = relativePixelCoord;
+  // noint
+  vo.fragmentInput.compositeMode = CompositeMode(instanceData.miscValues.z);
+  vo.fragmentInput.gradientDataIndex = uint(instanceData.miscValues2.z);
+  vo.fragmentInput.sourceTextureIndex = uint(instanceData.miscValues2.w);
+  vo.fragmentInput.textureMappingMode =
+      TextureMappingMode(instanceData.miscValues3.z);
+  vo.fragmentInput.borderBreakPattern = instanceData.miscValues3.xy;
+  vo.fragmentInput.borderThickness = instanceData.borderThickness;
+  vo.fragmentInput.softedge = instanceData.softedge;
+  vo.fragmentInput.cornerRadiusX = instanceData.cornerRadiusX;
+  vo.fragmentInput.cornerRadiusY = instanceData.cornerRadiusY;
+  vo.fragmentInput.sliceBordersLTRB = instanceData.sliceBorders;
+  vo.fragmentInput.colorTint = instanceData.colorTint;
+  vo.fragmentInput.borderColor = premultiplyAlpha(instanceData.borderColor);
+  vo.fragmentInput.texSlicedSizePixels =
+      float4(instanceData.texSlicedSizedPixels, 0.0, 0.0);
+  vo.fragmentInput.opacity = instanceData.miscValues.w;
+  vo.fragmentInput.uvOffset = instanceData.uvSTStatic.zw;
+  vo.fragmentInput.texSizePixels = instanceData.miscValues.xy;
+  vo.fragmentInput.renderSizePixels = instanceData.posSTStatic.xy;
 
   return vo;
 }
 
 struct FragmentInput {
-  /// uv.xy, compositeMode, opacity
+  /// uv.xy, screenUV.xy
   float4 packedValues;
-  /// uvOffset.xy, texSizePixels.xy
-  float4 packedValues2;
-  /// relativePixelCoord.xy, renderSizePixels.xy
-  float4 packedValues3;
-  /// borderThickness, softedge, gradientDataIndex, sourceTextureIndex
-  float4 packedValues4;
-  /// borderBreakPatternX, borderBreakPatternY, textureMappingMode, ..
-  float4 packedValues5;
-  float4 sliceBordersLTRB;
-  float4 colorTint;
-  float4 texSlicedSizePixels;
-  float2 screenUV;
-  /// lt, rt, lb, rb (in pixels)
-  float4 cornerRadiusX;
-  /// lt, rt, lb, rb (in pixels)
-  float4 cornerRadiusY;
-  float4 borderColor;
+
+  property uv : float2 {
+    inline get { return this.packedValues.xy; }
+  }
+
+  property screenUV : float2 {
+    inline get { return this.packedValues.zw; }
+  }
+
+  /// relativePixelCoord.xy, ..
+  float2 packedValues2;
 
   property relativePixelCoord : float2 {
-    inline get { return this.packedValues3.xy; }
+    inline get { return this.packedValues2.xy; }
   }
 
-  property texSizePixels : float2 {
-    inline get { return this.packedValues2.zw; }
-  }
+  // nointerpolation properties: expects packed by 4bytes x 4elems
 
-  property renderSizePixels : float2 {
-    inline get { return this.packedValues3.zw; }
-  }
+  nointerpolation CompositeMode compositeMode;
+  nointerpolation uint gradientDataIndex;
+  nointerpolation uint sourceTextureIndex;
+  nointerpolation TextureMappingMode textureMappingMode;
+
+  nointerpolation float2 borderBreakPattern;
+  nointerpolation float softedge;
+  nointerpolation float borderThickness;
+
+  /// lt, rt, lb, rb (in pixels)
+  nointerpolation float4 cornerRadiusX;
+
+  /// lt, rt, lb, rb (in pixels)
+  nointerpolation float4 cornerRadiusY;
+
+  nointerpolation float4 sliceBordersLTRB;
+
+  nointerpolation float4 colorTint;
+
+  nointerpolation float4 borderColor;
+
+  nointerpolation float4 texSlicedSizePixels;
+
+  nointerpolation float2 uvOffset;
+  nointerpolation float2 texSizePixels;
+
+  nointerpolation float2 renderSizePixels;
+  nointerpolation float opacity;
 
   property localUV : float2 {
     inline get { return this.relativePixelCoord / this.renderSizePixels; }
@@ -203,14 +226,6 @@ struct FragmentInput {
     inline get { return float2(cornerRadiusX.w, cornerRadiusY.w); }
   }
 
-  property sourceTextureIndex : uint {
-    inline get { return uint(this.packedValues4.w); }
-  }
-
-  property textureMappingMode : TextureMappingMode {
-    inline get { return TextureMappingMode(this.packedValues5.z); }
-  }
-
   property textureUV : float2 {
     inline get {
       if (all(this.sliceBordersLTRB == float4(0.0))) {
@@ -219,51 +234,22 @@ struct FragmentInput {
         case TextureMappingMode.Stretch:
           return this.packedValues.xy;
         case TextureMappingMode.Repeat:
-          return this.packedValues2.xy +
+          return this.uvOffset +
                  ((this.relativePixelCoord % this.texSlicedSizePixels.xy) /
                   this.texSizePixels);
         }
       }
 
-      let uvOffset = this.packedValues2.xy;
-      let relativePixelCoord = this.packedValues3.xy;
-      let renderSizePixels = this.packedValues3.zw;
-      let texSizePixels = this.packedValues2.zw;
-
-      return uvOffset +
+      return this.uvOffset +
              float2(computeSlicedRelativeUVForAxis(
-                        relativePixelCoord.x, renderSizePixels.x,
-                        texSizePixels.x, this.sliceBordersLTRB.x,
+                        this.relativePixelCoord.x, this.renderSizePixels.x,
+                        this.texSizePixels.x, this.sliceBordersLTRB.x,
                         this.sliceBordersLTRB.z, this.texSlicedSizePixels.x),
                     computeSlicedRelativeUVForAxis(
-                        relativePixelCoord.y, renderSizePixels.y,
-                        texSizePixels.y, this.sliceBordersLTRB.y,
+                        this.relativePixelCoord.y, this.renderSizePixels.y,
+                        this.texSizePixels.y, this.sliceBordersLTRB.y,
                         this.sliceBordersLTRB.w, this.texSlicedSizePixels.y));
     }
-  }
-
-  property compositeMode : CompositeMode {
-    inline get { return CompositeMode(this.packedValues.z); }
-  }
-
-  property opacity : float {
-    inline get { return this.packedValues.w; }
-  }
-
-  property borderThickness : float {
-    inline get { return this.packedValues4.x; }
-  }
-
-  property borderBreakPattern : float2 {
-    inline get { return this.packedValues5.xy; }
-  }
-
-  property softedge : float {
-    inline get { return this.packedValues4.y; }
-  }
-
-  property gradientDataIndex : uint {
-    inline get { return uint(this.packedValues4.z); }
   }
 }
 
