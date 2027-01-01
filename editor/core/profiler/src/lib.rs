@@ -17,10 +17,21 @@ static mut PROFILER_INSTANCE: ProfilerInstanceMemRgn = ProfilerInstanceMemRgn([0
 pub const fn profiler() -> &'static Profiler {
     unsafe { &*(&raw const PROFILER_INSTANCE.0).cast::<Profiler>() }
 }
+
+#[cfg(not(feature = "active"))]
+pub const fn is_profiler_active() -> bool {
+    false
+}
+#[cfg(feature = "active")]
 pub const fn is_profiler_active() -> bool {
     unsafe { PROFILER_INSTANCE.0[size_of::<Profiler>()] != 0 }
 }
 
+#[cfg(not(feature = "active"))]
+pub fn init_profiler() -> bool {
+    false
+}
+#[cfg(feature = "active")]
 pub fn init_profiler() -> bool {
     if let Err(e) = std::fs::create_dir_all(".profile-data") {
         tracing::error!(reason = %e, "create_dir_all");

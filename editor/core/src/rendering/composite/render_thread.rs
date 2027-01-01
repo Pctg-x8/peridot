@@ -139,6 +139,7 @@ impl<Event> CompositeTreeRender<Event> {
         }
     }
 
+    #[profiler::instrument("CompositeTree.Update")]
     unsafe fn update(
         &mut self,
         root: CompositeTreeRef,
