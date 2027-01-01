@@ -27,6 +27,9 @@ pub use self::animation::*;
 mod shader_data;
 pub use self::shader_data::CompositeStreamingData;
 use self::shader_data::*;
+mod rendering_insts;
+use self::rendering_insts::*;
+pub use self::rendering_insts::{CompositeRenderingData, populate_render_commands};
 
 pub const BLUR_SAMPLE_STEPS: usize = 4;
 
@@ -1491,335 +1494,6 @@ impl<Event> CompositeTreeParameterStore<Event> {
             .extend(self.push_float_parameters.drain(..));
         sync.dirty_float_parameters
             .extend(self.dirty_float_parameters.drain());
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenderPassAfterOperation {
-    None,
-    Grab,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RenderPassRequirements {
-    pub after_operation: RenderPassAfterOperation,
-    pub continued: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum CompositeRenderingInstruction {
-    DrawInstanceRange {
-        index_range: core::ops::Range<usize>,
-        backdrop_buffer: usize,
-    },
-    InsertCustomRenderCommands(CustomRenderToken, Size<PixelsUnit>, Matrix4<SafeF32>),
-    SetClip {
-        hard_clip_scissor_rect: br::Rect2D,
-        shader_parameters: [SafeF32; 8],
-    },
-    ClearClip(br::Rect2D),
-    GrabBackdrop,
-    GenerateBackdropBlur {
-        stdev: SafeF32,
-        dest_backdrop_buffer: usize,
-        rects: Vec<br::Rect2D>,
-    },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct CompositeRenderingData {
-    pub instructions: Vec<CompositeRenderingInstruction>,
-    pub render_passes: Vec<RenderPassRequirements>,
-    pub required_backdrop_buffer_count: usize,
-}
-impl CompositeRenderingData {
-    pub const EMPTY: Self = Self {
-        instructions: Vec::new(),
-        render_passes: Vec::new(),
-        required_backdrop_buffer_count: 0,
-    };
-}
-
-const fn rect_overlaps(a: &br::Rect2D, b: &br::Rect2D) -> bool {
-    b.offset.x - (a.extent.width as i32) < a.offset.x
-        && a.offset.x < b.offset.x + (b.extent.width as i32)
-        && b.offset.y - (a.extent.height as i32) < a.offset.y
-        && a.offset.y < b.offset.y + (b.extent.height as i32)
-}
-
-struct CompositeRenderingInstructionBuilder {
-    insts: Vec<CompositeRenderingInstruction>,
-    render_passes: Vec<RenderPassRequirements>,
-    last_free_backdrop_buffer: usize,
-    active_backdrop_blur_index_for_stdev: HashMap<SafeF32, usize>,
-    current_backdrop_overlap_rects: Vec<br::Rect2D>,
-    backdrop_active: bool,
-    max_backdrop_buffer_count: usize,
-    screen_rect: br::Rect2D,
-    active_clip_parameters: Option<[SafeF32; 8]>,
-    clip_invalidated: bool,
-}
-impl CompositeRenderingInstructionBuilder {
-    fn new(screen_size: br::Extent2D) -> Self {
-        Self {
-            insts: vec![CompositeRenderingInstruction::ClearClip(
-                screen_size.into_rect(br::Offset2D::ZERO),
-            )],
-            render_passes: Vec::new(),
-            last_free_backdrop_buffer: 0,
-            active_backdrop_blur_index_for_stdev: HashMap::new(),
-            current_backdrop_overlap_rects: Vec::new(),
-            backdrop_active: false,
-            max_backdrop_buffer_count: 0,
-            screen_rect: screen_size.into_rect(br::Offset2D::ZERO),
-            active_clip_parameters: None,
-            clip_invalidated: true,
-        }
-    }
-
-    fn build(mut self) -> CompositeRenderingData {
-        // process for last backdrop layer
-        self.max_backdrop_buffer_count = self
-            .max_backdrop_buffer_count
-            .max(self.last_free_backdrop_buffer);
-        let rpr = RenderPassRequirements {
-            after_operation: RenderPassAfterOperation::None,
-            continued: !self.render_passes.is_empty(),
-        };
-        self.render_passes.push(rpr);
-
-        CompositeRenderingData {
-            instructions: self.insts,
-            render_passes: self.render_passes,
-            required_backdrop_buffer_count: self.max_backdrop_buffer_count,
-        }
-    }
-
-    fn draw_instance(&mut self, index: usize, backdrop_buffer_index: usize) {
-        if let Some(&mut CompositeRenderingInstruction::DrawInstanceRange {
-            ref mut index_range,
-            backdrop_buffer,
-        }) = self.insts.last_mut()
-        {
-            if index_range.end == index && backdrop_buffer == backdrop_buffer_index {
-                // optimal pass: fuse
-                index_range.end += 1;
-                return;
-            }
-        }
-
-        self.insts
-            .push(CompositeRenderingInstruction::DrawInstanceRange {
-                index_range: index..index + 1,
-                backdrop_buffer: backdrop_buffer_index,
-            });
-    }
-
-    fn insert_custom_render_commands(
-        &mut self,
-        token: CustomRenderToken,
-        size: Size<PixelsUnit>,
-        position_modifier_matrix: Matrix4<SafeF32>,
-    ) {
-        // no dependency check
-        self.insts
-            .push(CompositeRenderingInstruction::InsertCustomRenderCommands(
-                token,
-                size,
-                position_modifier_matrix,
-            ));
-    }
-
-    fn set_clip(&mut self, rect: &[SafeF32; 4], config: &ClipConfig) {
-        let clip_parameters = [
-            rect[0],
-            rect[1],
-            rect[2],
-            rect[3],
-            config.left_softness,
-            config.top_softness,
-            config.right_softness,
-            config.bottom_softness,
-        ];
-        if !self.clip_invalidated
-            && self
-                .active_clip_parameters
-                .as_ref()
-                .is_some_and(|x| x == &clip_parameters)
-        {
-            // same clip already active
-            return;
-        }
-
-        let new_hard_clip_scissor_rect = br::Rect2D {
-            offset: br::Offset2D {
-                x: rect[0].value() as _,
-                y: rect[1].value() as _,
-            },
-            extent: br::Extent2D {
-                width: (rect[2].value() - rect[0].value()) as _,
-                height: (rect[3].value() - rect[1].value()) as _,
-            },
-        };
-
-        // needs to change clip state...
-        match self.insts.last_mut() {
-            Some(x @ &mut CompositeRenderingInstruction::ClearClip(_)) => {
-                // replace clearclip
-                *x = CompositeRenderingInstruction::SetClip {
-                    hard_clip_scissor_rect: new_hard_clip_scissor_rect,
-                    shader_parameters: clip_parameters,
-                };
-            }
-            Some(&mut CompositeRenderingInstruction::SetClip {
-                ref mut shader_parameters,
-                ref mut hard_clip_scissor_rect,
-            }) => {
-                if &clip_parameters != shader_parameters {
-                    // overtake contiguous setclip
-                    *shader_parameters = clip_parameters;
-                    *hard_clip_scissor_rect = new_hard_clip_scissor_rect;
-                }
-            }
-            _ => {
-                // insert new setclip instruction
-                self.insts.push(CompositeRenderingInstruction::SetClip {
-                    hard_clip_scissor_rect: new_hard_clip_scissor_rect,
-                    shader_parameters: clip_parameters,
-                });
-            }
-        }
-
-        self.clip_invalidated = false;
-        self.active_clip_parameters = Some(clip_parameters);
-    }
-
-    fn clear_clip(&mut self) {
-        if self.clip_invalidated && self.active_clip_parameters.is_none() {
-            // nothing clip activated
-            return;
-        }
-
-        match self.insts.last_mut() {
-            Some(&mut CompositeRenderingInstruction::ClearClip(_)) => {
-                // fuse, do nothing
-            }
-            Some(x @ &mut CompositeRenderingInstruction::SetClip { .. }) => {
-                // clip set but no rendering occured, overtake
-                *x = CompositeRenderingInstruction::ClearClip(self.screen_rect);
-            }
-            _ => {
-                self.insts
-                    .push(CompositeRenderingInstruction::ClearClip(self.screen_rect));
-            }
-        }
-
-        self.clip_invalidated = true;
-        self.active_clip_parameters = None;
-    }
-
-    /// return: backdrop buffer index
-    fn request_backdrop_blur(&mut self, stdev: SafeF32, rect: br::Rect2D) -> usize {
-        if !rect_overlaps(&rect, &self.screen_rect) {
-            // perfectly culled
-            return 0;
-        }
-
-        if !self.backdrop_active {
-            // first time layer
-            self.backdrop_active = true;
-            self.insts.extend([
-                CompositeRenderingInstruction::GrabBackdrop,
-                CompositeRenderingInstruction::GenerateBackdropBlur {
-                    stdev,
-                    dest_backdrop_buffer: 0,
-                    rects: vec![rect],
-                },
-            ]);
-            let rpr = RenderPassRequirements {
-                after_operation: RenderPassAfterOperation::Grab,
-                continued: !self.render_passes.is_empty(),
-            };
-            self.render_passes.push(rpr);
-            self.clip_invalidated = true;
-            self.max_backdrop_buffer_count = self
-                .max_backdrop_buffer_count
-                .max(self.last_free_backdrop_buffer);
-            self.last_free_backdrop_buffer = 1;
-            self.current_backdrop_overlap_rects.clear();
-            self.active_backdrop_blur_index_for_stdev.clear();
-            self.current_backdrop_overlap_rects.push(rect);
-            self.active_backdrop_blur_index_for_stdev
-                .insert(stdev, self.insts.len() - 1);
-
-            return 0;
-        }
-
-        let overlaps = self
-            .current_backdrop_overlap_rects
-            .iter()
-            .any(|x| rect_overlaps(&rect, x));
-
-        if overlaps {
-            // non-optimal pass: split to new layer
-            self.insts.extend([
-                CompositeRenderingInstruction::GrabBackdrop,
-                CompositeRenderingInstruction::GenerateBackdropBlur {
-                    stdev,
-                    dest_backdrop_buffer: 0,
-                    rects: vec![rect],
-                },
-            ]);
-            let rpr = RenderPassRequirements {
-                after_operation: RenderPassAfterOperation::Grab,
-                continued: !self.render_passes.is_empty(),
-            };
-            self.render_passes.push(rpr);
-            self.clip_invalidated = true;
-            self.max_backdrop_buffer_count = self
-                .max_backdrop_buffer_count
-                .max(self.last_free_backdrop_buffer);
-            self.last_free_backdrop_buffer = 1;
-            self.current_backdrop_overlap_rects.clear();
-            self.active_backdrop_blur_index_for_stdev.clear();
-            self.current_backdrop_overlap_rects.push(rect);
-            self.active_backdrop_blur_index_for_stdev
-                .insert(stdev, self.insts.len() - 1);
-
-            return 0;
-        }
-
-        // optimal pass: no overlapping layer: fuse or generate
-        self.current_backdrop_overlap_rects.push(rect);
-
-        if let Some(&ix) = self.active_backdrop_blur_index_for_stdev.get(&stdev) {
-            // fuse
-            let &mut CompositeRenderingInstruction::GenerateBackdropBlur {
-                ref mut rects,
-                dest_backdrop_buffer,
-                ..
-            } = &mut self.insts[ix]
-            else {
-                unreachable!();
-            };
-
-            rects.push(rect);
-            dest_backdrop_buffer
-        } else {
-            // generate
-            self.insts
-                .push(CompositeRenderingInstruction::GenerateBackdropBlur {
-                    rects: vec![rect],
-                    dest_backdrop_buffer: self.last_free_backdrop_buffer,
-                    stdev,
-                });
-            self.last_free_backdrop_buffer += 1;
-            self.current_backdrop_overlap_rects.push(rect);
-            self.active_backdrop_blur_index_for_stdev
-                .insert(stdev, self.insts.len() - 1);
-
-            self.last_free_backdrop_buffer - 1
-        }
     }
 }
 
@@ -3522,6 +3196,8 @@ impl CompositeRenderer {
             .make_viewport(0.0..1.0)];
         let scissors = [rt_size.into_rect(br::Offset2D::ZERO)];
         let vp_state = br::PipelineViewportStateCreateInfo::new_array(&viewports, &scissors);
+        let dyn_state =
+            br::PipelineDynamicStateCreateInfo::new(&[br::vk::VK_DYNAMIC_STATE_SCISSOR]);
         let [
             pipeline_grabbed,
             pipeline_final,
@@ -3539,7 +3215,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
                 br::GraphicsPipelineCreateInfo::new(
                     &unsafe { br::VkHandleRef::dangling(self.pipeline_layout) },
                     br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_final), 0),
@@ -3550,7 +3227,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
                 br::GraphicsPipelineCreateInfo::new(
                     &unsafe { br::VkHandleRef::dangling(self.pipeline_layout) },
                     br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_continue_grabbed), 0),
@@ -3561,7 +3239,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
                 br::GraphicsPipelineCreateInfo::new(
                     &unsafe { br::VkHandleRef::dangling(self.pipeline_layout) },
                     br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_continue_final), 0),
@@ -3572,7 +3251,8 @@ impl CompositeRenderer {
                     Self::PIPELINE_RASTER_STATE,
                     Self::PIPELINE_BLEND_STATE,
                 )
-                .set_multisample_state(MS_STATE_EMPTY),
+                .set_multisample_state(MS_STATE_EMPTY)
+                .set_dynamic_state(&dyn_state),
             ])
             .unwrap();
         gfx.dbg_set_name(&pipeline_grabbed, c"Composite Pipeline[grabbed]");
@@ -3867,34 +3547,37 @@ impl CompositeRenderer {
         ));
     }
 
-    #[inline]
-    pub fn default_backdrop_buffer(
-        &self,
-    ) -> &(impl br::VkHandle<Handle = br::vk::VkImage> + ?Sized) {
-        br::VkHandleRef::from_raw_ref(&self.backdrop_buffers[0].0)
+    pub fn select_pipeline<'r>(
+        &'r self,
+        requirements: &RenderPassRequirements,
+    ) -> &'r br::VkHandleRef<'r, br::vk::VkPipeline> {
+        let continued = requirements.contains(RenderPassRequirements::CONTINUTED);
+        let after_grab = requirements.contains(RenderPassRequirements::AFTER_GRAB);
+
+        match (continued, after_grab) {
+            (false, false) => br::VkHandleRef::from_raw_ref(&self.pipeline_final),
+            (true, false) => br::VkHandleRef::from_raw_ref(&self.pipeline_continue_final),
+            (false, true) => br::VkHandleRef::from_raw_ref(&self.pipeline_grabbed),
+            (true, true) => br::VkHandleRef::from_raw_ref(&self.pipeline_continue_grabbed),
+        }
     }
 
     pub fn select_subpass<'r>(
         &'r self,
         requirements: &RenderPassRequirements,
     ) -> br::SubpassRef<'r, impl br::VkHandle<Handle = br::vk::VkRenderPass> + ?Sized> {
-        match requirements {
-            RenderPassRequirements {
-                after_operation: RenderPassAfterOperation::None,
-                continued: false,
-            } => br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_final), 0),
-            RenderPassRequirements {
-                after_operation: RenderPassAfterOperation::None,
-                continued: true,
-            } => br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_continue_final), 0),
-            RenderPassRequirements {
-                after_operation: RenderPassAfterOperation::Grab,
-                continued: false,
-            } => br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_grabbed), 0),
-            RenderPassRequirements {
-                after_operation: RenderPassAfterOperation::Grab,
-                continued: true,
-            } => br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_continue_grabbed), 0),
+        let continued = requirements.contains(RenderPassRequirements::CONTINUTED);
+        let after_grab = requirements.contains(RenderPassRequirements::AFTER_GRAB);
+
+        match (continued, after_grab) {
+            (false, false) => br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_final), 0),
+            (true, false) => {
+                br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_continue_final), 0)
+            }
+            (false, true) => br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_grabbed), 0),
+            (true, true) => {
+                br::SubpassRef(br::VkHandleRef::from_raw_ref(&self.rp_continue_grabbed), 0)
+            }
         }
     }
 
@@ -3942,386 +3625,6 @@ impl CompositeRenderer {
                 &CompositeRenderingInstruction::GenerateBackdropBlur { .. } => {}
             };
         }
-    }
-
-    pub fn populate_commands<'x>(
-        &self,
-        mut rec: br::CmdRecord<'x>,
-        gfx: &Graphics,
-        render_data: &CompositeRenderingData,
-        rt_size: br::Extent2D,
-        rt_image: &(impl br::VkHandle<Handle = br::vk::VkImage> + ?Sized),
-        backbuffer_index: usize,
-        custom_render: &mut (impl CustomRenderHandler + ?Sized),
-    ) -> br::CmdRecord<'x> {
-        let render_region = rt_size.into_rect(br::Offset2D::ZERO);
-
-        let mut in_render_pass = false;
-        let mut rpt_pointer = 0;
-        let mut pipeline_bound = false;
-        let mut active_clip = ClipUVRect::CLEAR;
-
-        #[inline]
-        fn ensure_in_render_pass<'r>(
-            this: &CompositeRenderer,
-            gfx: &Graphics,
-            in_render_pass: &mut bool,
-            render_data: &CompositeRenderingData,
-            rpt_pointer: usize,
-            backbuffer_index: usize,
-            render_region: br::Rect2D,
-            rec: br::CmdRecord<'r>,
-        ) -> br::CmdRecord<'r> {
-            if *in_render_pass {
-                return rec;
-            }
-
-            *in_render_pass = true;
-
-            let (rp, fb);
-            match &render_data.render_passes[rpt_pointer] {
-                RenderPassRequirements {
-                    continued: false,
-                    after_operation: RenderPassAfterOperation::Grab,
-                } => {
-                    rp = br::VkHandleRef::from_raw_ref(&this.rp_grabbed);
-                    fb = this.fbs_grabbed[backbuffer_index];
-                }
-                RenderPassRequirements {
-                    continued: false,
-                    after_operation: RenderPassAfterOperation::None,
-                } => {
-                    rp = br::VkHandleRef::from_raw_ref(&this.rp_final);
-                    fb = this.fbs_final[backbuffer_index];
-                }
-                RenderPassRequirements {
-                    continued: true,
-                    after_operation: RenderPassAfterOperation::Grab,
-                } => {
-                    rp = br::VkHandleRef::from_raw_ref(&this.rp_continue_grabbed);
-                    fb = this.fbs_continue_grabbed[backbuffer_index];
-                }
-                RenderPassRequirements {
-                    continued: true,
-                    after_operation: RenderPassAfterOperation::None,
-                } => {
-                    rp = br::VkHandleRef::from_raw_ref(&this.rp_continue_final);
-                    fb = this.fbs_continue_final[backbuffer_index];
-                }
-            };
-
-            rec.inject(|r| {
-                gfx.cmd_begin_render_pass(
-                    r,
-                    &br::RenderPassBeginInfo::new(
-                        rp,
-                        br::VkHandleRef::from_raw_ref(&fb),
-                        render_region,
-                        &[br::ClearValue::color_f32([0.0; 4])],
-                    ),
-                )
-            })
-        }
-
-        #[inline]
-        fn ensure_pipeline_bound<'r>(
-            this: &CompositeRenderer,
-            pipeline_bound: &mut bool,
-            render_data: &CompositeRenderingData,
-            rpt_pointer: usize,
-            rt_size: br::Extent2D,
-            active_clip: &ClipUVRect,
-            rec: br::CmdRecord<'r>,
-        ) -> br::CmdRecord<'r> {
-            if *pipeline_bound {
-                return rec;
-            }
-
-            *pipeline_bound = true;
-
-            rec.bind_pipeline(
-                br::PipelineBindPoint::Graphics,
-                match &render_data.render_passes[rpt_pointer] {
-                    RenderPassRequirements {
-                        continued: false,
-                        after_operation: RenderPassAfterOperation::Grab,
-                    } => br::VkHandleRef::from_raw_ref(&this.pipeline_grabbed),
-                    RenderPassRequirements {
-                        continued: false,
-                        after_operation: RenderPassAfterOperation::None,
-                    } => br::VkHandleRef::from_raw_ref(&this.pipeline_final),
-                    RenderPassRequirements {
-                        continued: true,
-                        after_operation: RenderPassAfterOperation::Grab,
-                    } => br::VkHandleRef::from_raw_ref(&this.pipeline_continue_grabbed),
-                    RenderPassRequirements {
-                        continued: true,
-                        after_operation: RenderPassAfterOperation::None,
-                    } => br::VkHandleRef::from_raw_ref(&this.pipeline_continue_final),
-                },
-            )
-            .push_constant(
-                br::VkHandleRef::from_raw_ref(&this.pipeline_layout),
-                br::vk::VK_SHADER_STAGE_ALL_GRAPHICS,
-                0,
-                &CompositePushConstants {
-                    screen_x_pixels: rt_size.width as _,
-                    screen_y_pixels: rt_size.height as _,
-                    _padding: [0.0; 2],
-                    rect_mask: active_clip.clone(),
-                },
-            )
-            .bind_descriptor_sets(
-                br::PipelineBindPoint::Graphics,
-                br::VkHandleRef::from_raw_ref(&this.pipeline_layout),
-                0,
-                &[this.alphamask_group_input_descriptor_set],
-                &[],
-            )
-        }
-
-        for x in render_data.instructions.iter() {
-            match *x {
-                CompositeRenderingInstruction::DrawInstanceRange {
-                    ref index_range,
-                    backdrop_buffer,
-                } => {
-                    rec = ensure_in_render_pass(
-                        self,
-                        gfx,
-                        &mut in_render_pass,
-                        render_data,
-                        rpt_pointer,
-                        backbuffer_index,
-                        render_region,
-                        rec,
-                    )
-                    .inject(|rec| {
-                        ensure_pipeline_bound(
-                            self,
-                            &mut pipeline_bound,
-                            render_data,
-                            rpt_pointer,
-                            rt_size,
-                            &active_clip,
-                            rec,
-                        )
-                    })
-                    .bind_descriptor_sets(
-                        br::PipelineBindPoint::Graphics,
-                        br::VkHandleRef::from_raw_ref(&self.pipeline_layout),
-                        1,
-                        &[self.input_backdrop_descriptor_sets[backdrop_buffer]],
-                        &[],
-                    )
-                    .draw(4, index_range.len() as _, 0, index_range.start as _)
-                }
-                CompositeRenderingInstruction::InsertCustomRenderCommands(
-                    token,
-                    size,
-                    ref position_modifier_matrix,
-                ) => {
-                    rec = ensure_in_render_pass(
-                        self,
-                        gfx,
-                        &mut in_render_pass,
-                        render_data,
-                        rpt_pointer,
-                        backbuffer_index,
-                        render_region,
-                        rec,
-                    );
-
-                    let active_pass = self.select_subpass(&render_data.render_passes[rpt_pointer]);
-                    rec = custom_render.inject(
-                        token,
-                        size,
-                        position_modifier_matrix,
-                        CustomRenderContext {
-                            rt_size,
-                            active_render_pass: active_pass.0.native_ptr(),
-                            active_subpass_index: active_pass.1,
-                        },
-                        rec,
-                    );
-
-                    // 別のパイプラインをつかっている可能性があるのでいったん紐づいているのを無効化する
-                    pipeline_bound = false;
-                }
-                CompositeRenderingInstruction::SetClip {
-                    ref shader_parameters,
-                    hard_clip_scissor_rect,
-                } => {
-                    active_clip.left = shader_parameters[0].value() / rt_size.width as f32;
-                    active_clip.top = shader_parameters[1].value() / rt_size.height as f32;
-                    active_clip.right = shader_parameters[2].value() / rt_size.width as f32;
-                    active_clip.bottom = shader_parameters[3].value() / rt_size.height as f32;
-                    active_clip.left_softness = shader_parameters[4].value() / rt_size.width as f32;
-                    active_clip.top_softness = shader_parameters[5].value() / rt_size.height as f32;
-                    active_clip.right_softness =
-                        shader_parameters[6].value() / rt_size.width as f32;
-                    active_clip.bottom_softness =
-                        shader_parameters[7].value() / rt_size.height as f32;
-
-                    rec = ensure_in_render_pass(
-                        self,
-                        gfx,
-                        &mut in_render_pass,
-                        render_data,
-                        rpt_pointer,
-                        backbuffer_index,
-                        render_region,
-                        rec,
-                    )
-                    .inject(|rec| {
-                        ensure_pipeline_bound(
-                            self,
-                            &mut pipeline_bound,
-                            render_data,
-                            rpt_pointer,
-                            rt_size,
-                            &active_clip,
-                            rec,
-                        )
-                    })
-                    .set_scissor(0, &[hard_clip_scissor_rect])
-                    .push_constant(
-                        br::VkHandleRef::from_raw_ref(&self.pipeline_layout),
-                        br::vk::VK_SHADER_STAGE_ALL_GRAPHICS,
-                        core::mem::offset_of!(CompositePushConstants, rect_mask) as _,
-                        &active_clip,
-                    );
-                }
-                CompositeRenderingInstruction::ClearClip(hard_clip_scissor_rect) => {
-                    active_clip = ClipUVRect::CLEAR;
-
-                    rec = ensure_in_render_pass(
-                        self,
-                        gfx,
-                        &mut in_render_pass,
-                        render_data,
-                        rpt_pointer,
-                        backbuffer_index,
-                        render_region,
-                        rec,
-                    )
-                    .inject(|rec| {
-                        ensure_pipeline_bound(
-                            self,
-                            &mut pipeline_bound,
-                            render_data,
-                            rpt_pointer,
-                            rt_size,
-                            &active_clip,
-                            rec,
-                        )
-                    })
-                    .set_scissor(0, &[hard_clip_scissor_rect])
-                    .push_constant(
-                        br::VkHandleRef::from_raw_ref(&self.pipeline_layout),
-                        br::vk::VK_SHADER_STAGE_ALL_GRAPHICS,
-                        core::mem::offset_of!(CompositePushConstants, rect_mask) as _,
-                        &active_clip,
-                    );
-                }
-                CompositeRenderingInstruction::GrabBackdrop => {
-                    rec = rec
-                        .inject(|r| gfx.cmd_end_render_pass(r))
-                        .inject(|r| {
-                            gfx.cmd_pipeline_barrier(
-                                r,
-                                &br::DependencyInfo::new(
-                                    &[],
-                                    &[],
-                                    &[br::ImageMemoryBarrier2::new(
-                                        br::VkHandleRef::from_raw_ref(&self.grab_buffer),
-                                        br::ImageSubresourceRange::new(
-                                            br::AspectMask::COLOR,
-                                            0..1,
-                                            0..1,
-                                        ),
-                                    )
-                                    .transit_to(br::ImageLayout::TransferDestOpt.from_undefined())],
-                                ),
-                            )
-                        })
-                        .copy_image(
-                            rt_image,
-                            br::ImageLayout::TransferSrcOpt,
-                            br::VkHandleRef::from_raw_ref(&self.grab_buffer),
-                            br::ImageLayout::TransferDestOpt,
-                            &[br::ImageCopy(br::vk::VkImageCopy {
-                                srcSubresource: br::ImageSubresourceLayers::new(
-                                    br::AspectMask::COLOR,
-                                    0,
-                                    0..1,
-                                )
-                                .0,
-                                dstSubresource: br::ImageSubresourceLayers::new(
-                                    br::AspectMask::COLOR,
-                                    0,
-                                    0..1,
-                                )
-                                .0,
-                                srcOffset: br::Offset3D::ZERO,
-                                dstOffset: br::Offset3D::ZERO,
-                                extent: rt_size.with_depth(1),
-                            })],
-                        )
-                        .inject(|r| {
-                            gfx.cmd_pipeline_barrier(
-                                r,
-                                &br::DependencyInfo::new(
-                                    &[],
-                                    &[],
-                                    &[br::ImageMemoryBarrier2::new(
-                                        br::VkHandleRef::from_raw_ref(&self.grab_buffer),
-                                        br::ImageSubresourceRange::new(
-                                            br::AspectMask::COLOR,
-                                            0..1,
-                                            0..1,
-                                        ),
-                                    )
-                                    .transit_from(
-                                        br::ImageLayout::TransferDestOpt
-                                            .to(br::ImageLayout::ShaderReadOnlyOpt),
-                                    )
-                                    .from(
-                                        br::PipelineStageFlags2::COPY,
-                                        br::AccessFlags2::TRANSFER.write,
-                                    )
-                                    .to(
-                                        br::PipelineStageFlags2::FRAGMENT_SHADER,
-                                        br::AccessFlags2::SHADER.read,
-                                    )],
-                                ),
-                            )
-                        });
-                    rpt_pointer += 1;
-                    in_render_pass = false;
-                    pipeline_bound = false;
-                }
-                CompositeRenderingInstruction::GenerateBackdropBlur {
-                    stdev,
-                    dest_backdrop_buffer,
-                    // 本来は必要な範囲だけ処理できれば効率いいんだけど面倒なので全面処理しちゃう
-                    ..
-                } => {
-                    rec = self.backdrop_fx_blur_processor.populate_commands(
-                        rec,
-                        stdev,
-                        br::VkHandleRef::from_raw_ref(
-                            &self.backdrop_blur_destination_fbs[dest_backdrop_buffer],
-                        ),
-                        gfx,
-                        rt_size,
-                        &self.blur_fixed_descriptor_sets,
-                    );
-                }
-            };
-        }
-
-        rec
     }
 }
 

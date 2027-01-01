@@ -1654,7 +1654,8 @@ impl<'d> ContextMenuRenderer<'d> {
                     .expect("command buffer begin")
             }
             .inject(|r| {
-                self.composite_renderer.populate_commands(
+                self::composite::populate_render_commands(
+                    &self.composite_renderer,
                     r,
                     self.vk_device,
                     &self.last_composite_render_data,
@@ -2056,7 +2057,8 @@ impl<'d> WindowRenderer<'d> {
                     .expect("command buffer begin")
             }
             .inject(|r| {
-                self.composite_renderer.populate_commands(
+                self::composite::populate_render_commands(
+                    &self.composite_renderer,
                     r,
                     self.vk_device,
                     &self.last_composite_render_data,
@@ -2084,12 +2086,7 @@ impl<'d> WindowRenderer<'d> {
                 let rt_pixel_size = self.w.client_size_pixels();
                 let rt_logical_size = self.w.client_size();
 
-                let r = if self
-                    .last_composite_render_data
-                    .render_passes
-                    .last()
-                    .is_some_and(|x| x.continued)
-                {
+                let r = if self.last_composite_render_data.render_pass_last_continued() {
                     // use continued pass
                     r.bind_pipeline(br::PipelineBindPoint::Graphics, &renderer.pipeline_cont)
                 } else {
