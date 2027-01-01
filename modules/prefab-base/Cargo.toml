@@ -1,0 +1,17 @@
+[package]
+name = "peridot-prefab-base"
+description = "Peridot: Base Prefab(Serialized Entity Structure)"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+peridot-math = { path = "../math" }
+peridot = { path = "../../base" }
+vectored-io-helper = { path = "../../base-lib/vectored-io-helper" }
+peridot-serialization-utils = { path = "../serialization-utils" }
+bitflags.workspace = true
+thiserror.workspace = true
+peridot-native-io = { path = "../native-io" }
+
+[lints]
+workspace = true

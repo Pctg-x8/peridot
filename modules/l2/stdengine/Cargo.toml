@@ -1,0 +1,20 @@
+[package]
+name = "peridot-stdengine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bedrock = { workspace = true }
+peridot = { path = "../../../base" }
+peridot-math = { path = "../../math" }
+peridot-mesh = { path = "../../mesh" }
+peridot-shader = { path = "../../shader" }
+peridot-material = { path = "../../material" }
+peridot-memory-manager = { path = "../../memory-manager" }
+peridot-runtime-asset-manager = { path = "../../runtime-asset-manager" }
+peridot-prefab-base = { path = "../../prefab-base" }
+tracing.workspace = true
+bitflags.workspace = true
+
+[lints]
+workspace = true

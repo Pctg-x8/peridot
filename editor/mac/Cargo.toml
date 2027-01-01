@@ -1,0 +1,17 @@
+[package]
+name = "peridot-marble-editor-mac"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+name = "peridot_marble_editor"
+
+[features]
+enable-profiling = ["peridot-marble-editor-core/enable-profiling"]
+
+[dependencies]
+peridot-marble-editor-core = { path = "../core", features = ["mac"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing = "0.1"
+time = "0.3"
