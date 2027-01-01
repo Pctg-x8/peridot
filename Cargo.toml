@@ -38,6 +38,8 @@ members = [
     "modules/l2/stdengine",
     "modules/prefab-base",
     "modules/project-manifest",
+    "modules/perf-profiler",
+    "modules/perf-profiler-attr",
 ]
 
 [workspace.dependencies]

@@ -2,10 +2,14 @@ use parking_lot::RwLock;
 use peridot::audio::PreloadedPlayableWav;
 use peridot::math::{ProjectionMethod, Quaternion, Vector3};
 use peridot_math::Zero;
-use peridot_stdengine::{CameraData, Engine as StdEngine, EntityRenderData, MaterialPropertyBlock, CameraDepthStencilBufferRequirement};
+use peridot_stdengine::{
+    CameraData, CameraDepthStencilBufferRequirement, Engine as StdEngine, EntityRenderData,
+    MaterialPropertyBlock,
+};
 use std::sync::Arc;
 
 pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinker>) {
+    peridot_perf_profiler::init_profiler();
     let mut std_engine = StdEngine::new(e);
 
     let (bgm,): (PreloadedPlayableWav,) =
@@ -49,7 +53,11 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
         EntityRenderData {
             mesh: plane_mesh,
             material: mat,
-            material_property_block: MaterialPropertyBlock::new(&mut std_engine, mat, Default::default()),
+            material_property_block: MaterialPropertyBlock::new(
+                &mut std_engine,
+                mat,
+                Default::default(),
+            ),
             order_override: None,
         },
         &mut std_engine,
@@ -63,4 +71,6 @@ pub async fn game_main<'q>(e: &mut peridot::Engine<'q, impl peridot::NativeLinke
             Quaternion::new((dtsec * 90.0).to_radians(), Vector3::up());
     })
     .await;
+
+    peridot_perf_profiler::fini_profiler();
 }

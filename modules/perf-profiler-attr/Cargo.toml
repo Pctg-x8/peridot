@@ -1,0 +1,15 @@
+[package]
+name = "peridot-perf-profiler-attr"
+description = "procedural macros for peridot-perf-profiler"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+[features]
+active = []
+
+[dependencies]
+syn = { version = "3", features = ["full"] }
+quote = "1"
